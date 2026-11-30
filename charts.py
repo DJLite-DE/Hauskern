@@ -13,7 +13,8 @@ import tkinter as tk
 
 from dashboard import CARD, FG, MUTED
 
-GRID = "#30333c"
+import theme  # noqa: E402
+GRID = theme.GRID
 PALETTE = ["#4f8ff7", "#f0883e", "#3ecf8e", "#b392f0", "#f6c15a", "#5ab0ff", "#ff7b72", "#56d4bc"]
 WD = ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"]
 
@@ -238,7 +239,7 @@ class Chart(tk.Canvas):
         if not lines:
             return
         x = e.x if d["kind"] == "bars" else self._x(lines[0][1][0])
-        self.create_line(x, y0, x, y1, fill="#5a5f6b", tags="hover")
+        self.create_line(x, y0, x, y1, fill=theme.CROSS, tags="hover")
         t_show = lines[0][1][0]
         if d["label_fmt"]:
             head = d["label_fmt"](t_show)
@@ -253,7 +254,7 @@ class Chart(tk.Canvas):
         th = len(rows) * 16 + 8
         bx = x + 12 if x + 12 + tw < x1 else x - 12 - tw
         by = y0 + 4
-        self.create_rectangle(bx, by, bx + tw, by + th, fill="#0d0f13", outline="#343944", tags="hover")
+        self.create_rectangle(bx, by, bx + tw, by + th, fill=theme.TIP_BG, outline=theme.TIP_EDGE, tags="hover")
         for i, r in enumerate(rows):
             self.create_text(bx + 8, by + 12 + i * 16, text=r, anchor="w", fill=FG if i else MUTED,
                              font=("Segoe UI Semibold" if i else "Segoe UI", 9), tags="hover")

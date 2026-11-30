@@ -166,6 +166,12 @@ Fragt Windows nach der Firewall: "Private Netzwerke" erlauben, sonst kommt das H
 Am Handy oben rechts auf ⚙ tippen: Dort gibt es Siri-Kurzbefehle, "🔐 Zwei-Faktor-Anmeldung",
 "🐞 Problem melden", Automationen und (für Admins) alle Einstellungen.
 
+AUSSEHEN: Unter ⚙ → "🎨 Aussehen" suchst du dir einen von fünf Looks aus (Standard: Salbei & Pfirsich).
+Jeder Nutzer für sich. Am PC: ⋯ Mehr → 🎨 Aussehen.
+
+ERST MAL AUSPROBIEREN? "Hauskern.pyw --demo" startet ein Beispiel-Haus mit erfundenen Geräten
+(eigener Datenordner, ändert nichts an deinen Einstellungen). Handy: http://<PC-Adresse>:8771, PIN 1234.
+
 ZWEI-FAKTOR (empfohlen, wenn du Hauskern auch unterwegs nutzt):
   1. Eine Authenticator-App aufs Handy holen – z. B. Apple "Passwörter" (ab iOS 18 schon drauf),
      Google Authenticator, Microsoft Authenticator oder 2FAS (alle kostenlos).

@@ -101,17 +101,27 @@ RestartSec=5
 [Install]
 WantedBy=multi-user.target
 EOF
-echo "==> SSD-Prüfung einrichten (alle 6 Stunden, liest die Selbstdiagnose der SSD)"
+echo "==> Platten-Prüfung einrichten (alle 6 Stunden, liest die Selbstdiagnose aller SSDs und Festplatten)"
 sudo apt-get install -y smartmontools >/dev/null 2>&1 || echo "   (smartmontools nicht installierbar – SSD-Prüfung bleibt aus)"
 sudo mkdir -p /usr/local/lib/hauskern /var/lib/hauskern
 sudo tee /usr/local/lib/hauskern/ssd-check.sh >/dev/null <<'SSDSCRIPT'
 #!/bin/sh
 # Schreibt die SMART-Werte jedes Laufwerks als JSON nach /var/lib/hauskern – Hauskern liest sie nur.
+# Schlafende Festplatten werden NICHT geweckt (-n standby) – dann bleiben die letzten Werte stehen.
+# Platten im USB-Gehäuse brauchen oft „-d sat“, das wird automatisch probiert.
 command -v smartctl >/dev/null 2>&1 || exit 0
 for d in $(lsblk -dno NAME,TYPE 2>/dev/null | awk '$2=="disk"{print $1}'); do
-  smartctl -j -H -A -i "/dev/$d" > "/var/lib/hauskern/smart-$d.json.tmp" 2>/dev/null
-  mv -f "/var/lib/hauskern/smart-$d.json.tmp" "/var/lib/hauskern/smart-$d.json"
-  chmod 644 "/var/lib/hauskern/smart-$d.json"
+  case "$d" in loop*|zram*|ram*|sr*) continue ;; esac
+  OUT="/var/lib/hauskern/smart-$d.json"
+  smartctl -j -n standby -a "/dev/$d" > "$OUT.tmp" 2>/dev/null; RC=$?
+  if [ $((RC & 2)) -ne 0 ] || ! grep -q '"smart_status"\|"ata_smart_attributes"\|"nvme_smart' "$OUT.tmp" 2>/dev/null; then
+    if grep -q '"power_mode"\|STANDBY\|standby' "$OUT.tmp" 2>/dev/null; then
+      [ -f "$OUT" ] && touch "$OUT"; rm -f "$OUT.tmp"; continue   # schläft – nicht wecken
+    fi
+    smartctl -j -n standby -a -d sat "/dev/$d" > "$OUT.tmp" 2>/dev/null
+  fi
+  mv -f "$OUT.tmp" "$OUT"
+  chmod 644 "$OUT"
 done
 exit 0
 SSDSCRIPT
@@ -136,7 +146,54 @@ OnUnitActiveSec=6h
 WantedBy=timers.target
 SSDTIMER
 
+echo "==> NAS-Helfer einrichten (Platten einbinden, Freigaben im Heimnetz, Schlafmodus – Hauskern selbst bleibt ohne Admin-Rechte)"
+sudo apt-get install -y samba hdparm parted ntfs-3g exfatprogs >/dev/null 2>&1 \
+  || echo "   (nicht alle NAS-Pakete installierbar – Hauskern zeigt dann, was fehlt)"
+sudo apt-get install -y wsdd2 >/dev/null 2>&1 || sudo apt-get install -y wsdd >/dev/null 2>&1 || true  # Windows findet den Server
+sudo apt-get install -y avahi-daemon >/dev/null 2>&1 || true                                          # Mac/iPhone finden ihn
+sudo mkdir -p /etc/hauskern /var/lib/hauskern/auftrag /srv/hauskern
+sudo chown "$RUNUSER": /var/lib/hauskern/auftrag
+sudo chmod 700 /var/lib/hauskern/auftrag
+echo "{\"user\": \"$RUNUSER\"}" | sudo tee /etc/hauskern/nas.json >/dev/null
+sudo install -m 755 "$APPDIR/nas_helfer.py" /usr/local/lib/hauskern/nas_helfer.py
+sudo tee /etc/systemd/system/hauskern-nas.service >/dev/null <<'NASUNIT'
+[Unit]
+Description=Hauskern – NAS-Helfer (Aufträge aus Hauskern ausführen)
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /usr/local/lib/hauskern/nas_helfer.py
+NASUNIT
+sudo tee /etc/systemd/system/hauskern-nas.path >/dev/null <<'NASPATH'
+[Unit]
+Description=Hauskern – NAS-Helfer wartet auf Aufträge
+
+[Path]
+PathExistsGlob=/var/lib/hauskern/auftrag/*.auftrag
+MakeDirectory=yes
+
+[Install]
+WantedBy=multi-user.target
+NASPATH
+sudo tee /etc/systemd/system/hauskern-nas-boot.service >/dev/null <<'NASBOOT'
+[Unit]
+Description=Hauskern – Schlafmodus der NAS-Platten nach dem Start setzen
+After=local-fs.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /usr/local/lib/hauskern/nas_helfer.py --boot
+
+[Install]
+WantedBy=multi-user.target
+NASBOOT
+if command -v ufw >/dev/null 2>&1 && sudo ufw status 2>/dev/null | grep -q "Status: active"; then
+  for NET in 192.168.0.0/16 10.0.0.0/8 172.16.0.0/12; do sudo ufw allow from "$NET" to any app Samba >/dev/null 2>&1 || true; done
+fi
+
 sudo systemctl daemon-reload
+sudo systemctl enable --now hauskern-nas.path >/dev/null 2>&1 || true
+sudo systemctl enable hauskern-nas-boot.service >/dev/null 2>&1 || true
 sudo systemctl enable hauskern >/dev/null 2>&1
 sudo systemctl enable --now hauskern-ssd.timer >/dev/null 2>&1 || true
 sudo systemctl start hauskern-ssd.service >/dev/null 2>&1 || true

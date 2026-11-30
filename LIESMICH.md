@@ -2,6 +2,63 @@
 
 # Hauskern – dein Zuhause, lokal, an einem Ort
 
+## Neu in Version 8.16: Ganz neuer Aufbau – Salbei & Pfirsich 🌿
+
+- **Neuer Standard-Look „Salbei & Pfirsich“**: hell mit Mint und Pfirsich, weiße Karten mit weichen Schatten,
+  dunkelgrünes Begrüßungs-Banner oben.
+- **Handy:** Begrüßung mit Datum und Namen, Chips für Anwesenheit, Strom und Wetter, ein Knopf direkt zum
+  laufenden Druck, Avatare der Personen. Darunter Kennzahlen-Karten (Strom mit Pillen-Balken, Druck oder Heimnetz).
+  Kacheln haben jetzt Symbole, der Druck-Fortschritt ist ein segmentierter Balken. **Neue Leiste unten**:
+  Start · Geräte · Kameras · Verlauf · Mehr.
+- **PC:** Die Seitenleiste ist eine schwebende, abgerundete Leiste – die aktive Seite leuchtet. Oben auf der
+  Startseite das Begrüßungs-Banner mit Chips und Druck-Knopf, Strom als Pillen-Balken, Druck-Balken in Segmenten.
+- **NAS-Seite** im selben Stil.
+- Die Looks A–D gibt es weiter (⚙ → 🎨 Aussehen bzw. ⋯ Mehr → 🎨 Aussehen) – mit dem neuen Aufbau in ihren Farben.
+  Wer schon einen Look ausgesucht hatte, behält ihn.
+
+## Neu in Version 8.15: Neues Aussehen – vier Looks zur Wahl 🎨
+
+- Hauskern sieht jetzt moderner aus – am Handy, am PC und auf der Seite „Speicher & NAS“.
+- **A · Glas & Licht** ist der neue Standard: Milchglas-Kacheln auf Nachtblau, leuchtendes Blau und Bernstein.
+- Drei weitere Looks zur Wahl: **B · Klar & ruhig** (hell, wird nachts mit dem Handy automatisch dunkel),
+  **C · Bento bunt** (kräftige Farben, große Zahlen) und **D · Cockpit** (Schwarz mit Cyan, Technik-Look).
+- Am Handy sucht sich jeder seinen Look selbst aus: **⚙ → 🎨 Aussehen**. Er gilt auf allen Geräten dieses
+  Nutzers und auch auf der NAS-Seite.
+- Am PC: **⋯ Mehr → 🎨 Aussehen** – mit kleiner Vorschau. Hauskern startet danach kurz neu.
+- **Demo-Modus:** `Hauskern.pyw --demo` zeigt Hauskern mit einem erfundenen Beispiel-Haus (Steckdosen, Heizung,
+  3D-Drucker, NAS …) – zum Ausprobieren ohne eigene Geräte. Eigener Datenordner, deine Einstellungen bleiben
+  unberührt. Handy-Oberfläche dann auf Port 8771, PIN 1234.
+
+## Neu in Version 8.14.1: Festplatten richtig erkannt 🔧
+
+- Festplatten im **USB-Gehäuse** wurden am Windows-PC manchmal als „SSD“ angezeigt, weil Windows dort den Typ
+  nicht kennt oder falsch meldet. Hauskern schaut jetzt zusätzlich auf Drehzahl und Modellnamen – und nach
+  „🩺 Genau prüfen“ auf die Selbstdiagnose der Platte. Das richtige Urteil zählt auch für die Temperatur-Grenzen.
+
+## Neu in Version 8.14: Speicher & NAS 💽
+
+- Neue Seite **„Speicher & NAS“** – am Handy über die Kachel bei „System“, am PC über **⋯ Mehr → 💽 Speicher & NAS**
+  (öffnet sich gleich angemeldet im Browser).
+- **Gesundheit aller Platten** auf einen Blick, als Ampel mit Erklärung in einfachen Worten: Temperatur, wie lange
+  die Platte schon läuft, ersetzte oder wackelige Stellen, Kabelfehler, Lebensdauer bei SSDs. Wird eine Platte
+  auffällig, kommt eine Push-Nachricht.
+  - **Windows-PC:** einfache Werte sofort. Für Temperatur & Co. auf **„🩺 Genau prüfen“** tippen – Windows fragt einmal
+    nach Admin-Rechten. Mit dem kostenlosen „smartmontools“ sieht Hauskern noch mehr, auch bei USB-Gehäusen.
+  - **Heimserver:** alle Platten automatisch alle 6 Stunden – schlafende Festplatten werden dafür nicht geweckt.
+- **NAS auf dem Heimserver** mit Einrichtungs-Assistent in drei Schritten: Datenplatte wählen, Sicherungsplatte
+  wählen, Passwort festlegen. **Es wird nichts formatiert** – was schon auf der Platte liegt, bleibt unangetastet
+  und erscheint als „Bestehende Daten“ (nur zum Lesen). Neue Bereiche landen im Ordner „NAS“:
+  📸 Fotos (später für Immich), 🏡 Familie, 💾 Sicherungen, 🎥 Kameras – und eigene.
+- **Im Heimnetz freigegeben** für Windows, Mac und iPhone („Dateien“-App), je Bereich ein- und ausschaltbar,
+  auf Wunsch nur zum Lesen.
+- **Nächtliche Sicherung** auf die zweite Platte: „Nur Wichtiges“ (passt auch auf eine kleinere Platte) oder
+  „Alles“. Gelöschtes bleibt 30 Tage im Papierkorb der Sicherung. Sicherheitsbremse: Sieht die Datenplatte
+  plötzlich leer aus (z. B. Kabel ab), wird nichts gelöscht.
+- **Platten schlafen lassen** nach einstellbarer Zeit – leiser und sparsamer.
+- Neues Recht **„Speicher & NAS“** in den Handy-Nutzer-Rechten (ansehen / einrichten).
+- Heimserver: Für das NAS einmal `bash install.sh` ausführen – das installiert den kleinen NAS-Helfer (Samba,
+  Schlafmodus, Einbinden). Hauskern selbst läuft weiter ohne Admin-Rechte.
+
 ## Neu in Version 8.13.1: Projektseite auf GitHub 🌍
 
 - Hauskern hat jetzt ein Zuhause: **github.com/DJLite-DE/hauskern**. Dort gibt es neue Versionen unter „Releases“.

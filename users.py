@@ -25,6 +25,7 @@ AREAS = [
     ("automations", "Automationen", 2, "ansehen; steuern = anlegen, ändern, löschen"),
     ("calls", "Anrufliste", 1, "wer angerufen hat, verpasste Anrufe"),
     ("lists", "Einkaufsliste & Aufgaben", 2, "ansehen; steuern = eintragen und abhaken"),
+    ("nas", "Speicher & NAS", 2, "Platten und Sicherung ansehen; steuern = einrichten, freigeben, sichern"),
 ]
 # Neue Bereiche: Was gilt für Nutzer, die angelegt wurden, bevor es den Bereich gab?
 NEW_AREA_DEFAULT = {"lists": 2}  # die Einkaufsliste ist für alle da
@@ -44,11 +45,11 @@ STATE_AREA = {"persons": "home", "agenda": "home", "scenes": "smart", "smart": "
               "cams": "cams", "printers": "printers", "net": "net", "wlan": "net", "guest": "net", "wol": "net",
               "devices": "net", "diag": "system", "health": "system",
               "battery": "smart", "filament": "printers", "heating": "smart", "calls": "calls", "plugins": "smart", "lists": "lists",
-              "vacation": "smart", "appliances": "smart"}
+              "vacation": "smart", "appliances": "smart", "nas": "nas"}
 EMPTY = {"persons": [], "agenda": [], "scenes": [], "smart": [], "energy": None, "cams": [], "printers": [],
          "net": {}, "wlan": [], "guest": None, "wol": [], "devices": [], "diag": None, "health": None,
          "battery": None, "filament": None, "heating": None, "calls": None, "plugins": [], "lists": None,
-         "vacation": None, "appliances": []}
+         "vacation": None, "appliances": [], "nas": None}
 # Aktions-Schlüssel (vor dem ":") → Bereich
 ACTION_AREA = {"dect": "smart", "scene": "smart", "cam": "cams", "printer": "printers", "wlan": "net",
                "guest": "net", "wol": "net", "sys": "system"}
@@ -91,7 +92,8 @@ def filter_state(state, user):
         if k in st and not can(user, area, 1):
             st[k] = EMPTY.get(k)
     st["me"] = {"name": (user or {}).get("name", ""), "admin": bool((user or {}).get("admin")),
-                "rights": {k: level(user, k) for k in AREA_KEYS}, "tfa": bool((user or {}).get("totp"))}
+                "rights": {k: level(user, k) for k in AREA_KEYS}, "tfa": bool((user or {}).get("totp")),
+                "look": (user or {}).get("look") or "salbei"}
     return st
 
 

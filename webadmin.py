@@ -40,7 +40,7 @@ ADMIN_SECTIONS = [
     ("plugins", "🧩 Erweiterungen", "Zusätzliche Kacheln, Siri-Befehle und Abläufe"),
 ]
 # Bereiche, die auch Nicht-Admins mit passenden Rechten öffnen dürfen: Bereich → (Recht, lesen, ändern)
-SECTION_AREA = {"filament": ("printers", 1, 2), "siri": ("*", 1, 1), "bugreport": ("*", 1, 1), "twofa": ("*", 1, 1),
+SECTION_AREA = {"filament": ("printers", 1, 2), "siri": ("*", 1, 1), "bugreport": ("*", 1, 1), "twofa": ("*", 1, 1), "look": ("*", 1, 1),
                 "vacation": ("smart", 1, 2),
                 "appliances": ("smart", 1, 2)}
 SETUP_FLOW = ["router", "persons", "printers", "cameras", "push"]
@@ -310,6 +310,23 @@ def post_bugreport(app, op, ident, vals, user):
                       "Hauskern-Rechner")
         return True, "🌐 Öffne GitHub – dort prüfen und auf „Create“ tippen. Danke! 🙂", {"open": url}
     return True, "📨 Wird an Pascal verschickt – danke! 🙂", {}
+
+
+# --- Aussehen (jeder Nutzer für sich) ---------------------------------------- #
+def get_look(app, ident, user=None):
+    import looks
+    return {"look": _me(app, user).get("look") or looks.DEFAULT, "looks": looks.LIST, "nosave": True}
+
+
+def post_look(app, op, ident, vals, user):
+    import looks
+    u = _me(app, user)
+    v = str(vals.get("look") or "")
+    if v not in looks.NAMES:
+        raise Bad("Unbekannter Look")
+    u["look"] = v
+    app.save()
+    return True, "🎨 " + next(x["title"] for x in looks.LIST if x["id"] == v), {}
 
 
 # --- Zwei-Faktor (für jeden angemeldeten Nutzer, nur das eigene Konto) ----- #

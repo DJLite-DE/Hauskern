@@ -16,6 +16,7 @@ import automations as A
 from camera import CameraStream, Recorder, SetupError, check_ffmpeg, find_ffmpeg, install_ffmpeg
 from charts import dstr
 from dashboard import ACCENT, BAD, BG, CARD, CARD2, FG, MUTED, OK, WARN, AMBER, draw_icon, rrect
+import theme
 from onvif import OnvifCamera, OnvifError, discover
 
 APP = "Hauskern"
@@ -125,7 +126,7 @@ class CamView(tk.Toplevel):
         dirs = [("↖", -1, 1), ("↑", 0, 1), ("↗", 1, 1), ("←", -1, 0), ("■", 0, 0), ("→", 1, 0),
                 ("↙", -1, -1), ("↓", 0, -1), ("↘", 1, -1)]
         for i, (txt, x, y) in enumerate(dirs):
-            b = tk.Label(pad, text=txt, width=4, height=2, bg=CARD2 if txt != "■" else "#343944", fg=FG,
+            b = tk.Label(pad, text=txt, width=4, height=2, bg=CARD2 if txt != "■" else theme.BTN_ACTIVE, fg=FG,
                          font=("Segoe UI Semibold", 13), cursor="hand2")
             b.grid(row=i // 3, column=i % 3, padx=3, pady=3)
             if txt == "■":
@@ -643,7 +644,7 @@ class CamerasPage(ttk.Frame):
             if img is not None:
                 c.create_image(self.CW / 2, 8 + 90, image=img)
             else:
-                c.create_rectangle(10, 10, self.CW - 10, 186, fill="#0d0e11", outline="")
+                c.create_rectangle(10, 10, self.CW - 10, 186, fill=theme.DEEP, outline="")
                 draw_icon(c, "Kamera", self.CW / 2 - 22, 76, MUTED)
             col = OK if status.startswith("●") else (BAD if status.startswith("⚠") else MUTED)
             c.create_text(14, 204, text=name, anchor="w", fill=FG, font=("Segoe UI Semibold", 11))
@@ -1567,10 +1568,10 @@ class CalendarPage(ttk.Frame):
             x, y = (i % 7) * cw, head + (i // 7) * ch
             inmonth = d.month == self.month.month
             sel = d == self.sel_day
-            rrect(c, x + 2, y + 2, x + cw - 2, y + ch - 2, 8, fill="#1b2c47" if sel else (CARD if inmonth else BG),
+            rrect(c, x + 2, y + 2, x + cw - 2, y + ch - 2, 8, fill=theme.CARD_ON if sel else (CARD if inmonth else BG),
                   outline=ACCENT if d == today else CARD2)
             c.create_text(x + 10, y + 13, text=str(d.day), anchor="w",
-                          fill=(ACCENT if d == today else FG) if inmonth else "#3b404b", font=("Segoe UI Semibold", 10))
+                          fill=(ACCENT if d == today else FG) if inmonth else theme.DIM, font=("Segoe UI Semibold", 10))
             evs = self._events_on(d)
             lines = int((ch - 30) // 17)
             for j, ev in enumerate(evs[:max(0, lines)]):
@@ -2260,7 +2261,7 @@ class DiagTree(ttk.Frame):
         self.tree.tag_configure("bad", foreground=BAD)
         self.tree.tag_configure("warn", foreground=WARN)
         self.tree.tag_configure("info", foreground=MUTED)
-        self.tree.tag_configure("hint", foreground="#f6c15a")
+        self.tree.tag_configure("hint", foreground=AMBER)
         sb = ttk.Scrollbar(self, orient="vertical", command=self.tree.yview)
         self.tree.configure(yscrollcommand=sb.set)
         self.tree.pack(side="left", fill="both", expand=True)
@@ -3451,7 +3452,7 @@ class FilamentDialog(tk.Toplevel):
         self.hex = (h or "").lower()
         self.sw.delete("all")
         if self.hex:
-            self.sw.create_oval(2, 2, 24, 24, fill=self.hex, outline="#6a6f7b")
+            self.sw.create_oval(2, 2, 24, 24, fill=self.hex, outline=theme.CROSS)
             self.l_hex.configure(text=f"Farbcode {self.hex} – Hauskern erkennt die Rolle bei Drucken an dieser Farbe")
         else:
             self.sw.create_oval(2, 2, 24, 24, fill="", outline=MUTED, dash=(2, 2))
@@ -3512,6 +3513,81 @@ class FilamentDialog(tk.Toplevel):
 # =========================================================================== #
 # Updates
 # =========================================================================== #
+class LookDialog(tk.Toplevel):
+    """Vier Looks mit kleiner Vorschau – gemalt mit den echten Farben des jeweiligen Looks."""
+    W, H = 250, 150
+
+    def __init__(self, master, current):
+        super().__init__(master)
+        self.title("Aussehen")
+        self.configure(bg=BG)
+        self.transient(master)
+        self.resizable(False, False)
+        self.result, self.sel = None, current
+        f = ttk.Frame(self, padding=18)
+        f.pack(fill="both", expand=True)
+        ttk.Label(f, text="🎨 Aussehen", style="H1.TLabel").pack(anchor="w")
+        ttk.Label(f, text="Gilt für dieses Fenster am PC. Am Handy sucht sich jeder seinen Look selbst aus "
+                          "(⚙ → 🎨 Aussehen).", style="Muted.TLabel").pack(anchor="w", pady=(2, 12))
+        grid = ttk.Frame(f)
+        grid.pack()
+        self.cards = {}
+        for i, (key, title, sub) in enumerate(theme.LOOKS):
+            c = tk.Canvas(grid, width=self.W, height=self.H + 52, bg=BG, highlightthickness=0, cursor="hand2")
+            c.grid(row=i // 2, column=i % 2, padx=8, pady=8)
+            c.bind("<Button-1>", lambda e, k=key: self._pick(k))
+            self.cards[key] = (c, title, sub)
+        b = ttk.Frame(f)
+        b.pack(fill="x", pady=(12, 0))
+        ttk.Button(b, text="Übernehmen", style="Accent.TButton", command=self._ok).pack(side="right")
+        ttk.Button(b, text="Abbrechen", command=self.destroy).pack(side="right", padx=8)
+        self._draw()
+        self.bind("<Escape>", lambda e: self.destroy())
+
+    def _pick(self, key):
+        self.sel = key
+        self._draw()
+
+    def _ok(self):
+        self.result = self.sel
+        self.destroy()
+
+    def _draw(self):
+        for key, (c, title, sub) in self.cards.items():
+            P = theme.PALETTES[key]
+            W, H = self.W, self.H
+            c.delete("all")
+            on = key == self.sel
+            rrect(c, 2, 2, W - 2, H - 2, 16, fill=P["BG"], outline=ACCENT if on else CARD2, width=3 if on else 1)
+            c.create_rectangle(8, 10, 58, H - 10, fill=P["SIDE"], outline="")
+            for j in range(5):
+                y = 22 + j * 22
+                if j == 0:
+                    c.create_rectangle(12, y - 7, 54, y + 9, fill=P["SIDE_SEL"], outline="")
+                c.create_rectangle(18, y - 1, 46 - j * 3, y + 3, fill=P["SIDE_SEL_FG"] if j == 0 else P["MUTED"],
+                                   outline="")
+            r = min(P["RADIUS"], 14)
+            for j, (x0, active, val) in enumerate(((68, True, "63%"), (158, False, "21°"))):
+                rrect(c, x0, 14, x0 + 82, 80, r, fill=P["CARD_ON"] if active else P["CARD"],
+                      outline=P["EDGE_ON"] if active else P["EDGE"])
+                c.create_oval(x0 + 8, 22, x0 + 26, 40, fill=P["TINT_ON"] if active else P["CARD2"], outline="")
+                c.create_text(x0 + 10, 62, text=val, anchor="w", fill=P["FG"],
+                              font=(("Consolas", 14, "bold") if P["MONO"] else ("Segoe UI Semibold", 14)))
+                tx = x0 + 52
+                rrect(c, tx, 22, tx + 24, 36, 7, fill=P["ACCENT"] if active else P["TRACK_OFF"], outline="")
+                kx = tx + 17 if active else tx + 7
+                c.create_oval(kx - 5, 24, kx + 5, 34, fill=P["KNOB"], outline="")
+            rrect(c, 68, 90, 240, H - 14, r, fill=P["CARD"], outline=P["EDGE"])
+            pts = []
+            for k in range(12):
+                pts += [78 + k * 14, H - 26 - (10 + 10 * ((k * 7) % 5)) * .6]
+            c.create_line(*pts, fill=P["ACCENT"], width=2, smooth=True)
+            rrect(c, 196, 96, 232, 112, 7, fill=P["ACCENT"], outline="")
+            c.create_text(10, H + 16, text=("✓ " if on else "") + title, anchor="w", fill=FG,
+                          font=("Segoe UI Semibold", 11))
+            c.create_text(10, H + 37, text=sub, anchor="w", fill=MUTED, font=("Segoe UI", 8), width=W - 14)
+
+
 class UpdateDialog(tk.Toplevel):
     def __init__(self, master, app):
         super().__init__(master)
@@ -5243,7 +5319,7 @@ class FilamentStockDialog(tk.Toplevel):
         _center(self, master)
 
     def _img(self, color):
-        color = color or "#555a66"
+        color = color or theme.DIM
         if color not in self.imgs:
             im = tk.PhotoImage(width=14, height=14)
             im.put(color, to=(1, 1, 13, 13))

@@ -82,3 +82,18 @@ Am Ende steht die Adresse da, z. B.  http://192.168.178.50:8770  – die im Hand
   Mehr dazu (und zu Lizenz/Haftung) in RECHTLICHES.txt.
 • Kamera-Erkennung (Person, Katze, Fahrzeug …): ⋯ Mehr → 🧠 Kamera-Erkennung einschalten – das
   KI-Modell lädt der Heimserver dann einmal selbst herunter.
+
+
+5. SPEICHER & NAS (FESTPLATTEN IM HEIMNETZ)
+--------------------------------------------
+• Festplatten per USB (oder im Mini-PC) anschließen, dann in Hauskern: Kachel „💽 Speicher & NAS“
+  (am PC: ⋯ Mehr → Speicher & NAS). Der Assistent fragt nach Datenplatte, Sicherungsplatte und Passwort.
+• Es wird NICHTS formatiert. Was schon auf einer Platte liegt, bleibt; neue Bereiche kommen in den Ordner „NAS“.
+• Platten, die vorher am Windows-PC hingen: dort vorher „Hardware sicher entfernen“ wählen – sonst lässt Linux
+  sie zur Sicherheit nicht schreiben.
+• Danach im Explorer:  \\<Name-des-Heimservers>   (Mac/iPhone: smb://<Name-des-Heimservers>.local)
+  Anmelden mit Benutzer „nas“ (änderbar) und dem NAS-Passwort.
+• Die Platten sind fest unter /srv/hauskern/daten und /srv/hauskern/sicherung eingebunden.
+• Der NAS-Helfer kommt mit install.sh (Dienst „hauskern-nas.path“). Fehlt er, zeigt die Seite einen Hinweis –
+  dann einfach install.sh nochmal ausführen.
+• Plattengesundheit von Hand ansehen:   sudo smartctl -a /dev/sda      (USB-Gehäuse:  -d sat  dazu)

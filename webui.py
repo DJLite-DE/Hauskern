@@ -304,8 +304,13 @@ class WebServer:
                 if not self._guard():
                     return
                 u = urlparse(self.path)
+                import nasweb
+                if (u.path.startswith("/nas") or u.path.startswith("/api/nas/")) and nasweb.handle_get(self, srv, u.path):
+                    return
                 if u.path in ("/", "/index.html"):
-                    return self._send(200, PAGE.replace("{{APP}}", srv.api.app_name), "text/html; charset=utf-8")
+                    import looks
+                    return self._send(200, looks.render(PAGE.replace("{{APP}}", srv.api.app_name), self._user()),
+                                      "text/html; charset=utf-8")
                 if u.path in ("/wand", "/wand/"):
                     import wall
                     return self._send(200, wall.PAGE.replace("{{APP}}", srv.api.app_name), "text/html; charset=utf-8")
@@ -470,6 +475,10 @@ class WebServer:
                 u = urlparse(self.path)
                 if self.headers.get("Origin") and urlparse(self.headers["Origin"]).netloc != self.headers.get("Host"):
                     return self._send(403, {"error": "Herkunft abgelehnt"})
+                if u.path.startswith("/api/nas/"):
+                    import nasweb
+                    if nasweb.handle_post(self, srv, u.path):
+                        return
                 if u.path == "/api/login":
                     ip = self._client()
                     f = srv._fails.get(ip, [0, 0.0])
@@ -655,14 +664,15 @@ class WebServer:
 # Oberfläche (eine Seite, läuft als „App“ vom iPhone-Homebildschirm)
 # --------------------------------------------------------------------------- #
 PAGE = r"""<!DOCTYPE html>
-<html lang="de"><head>
+<html lang="de"{{LOOK}}><head>
+{{LOOKJS}}
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="{{APP}}">
-<meta name="theme-color" content="#111318">
+<meta name="theme-color" content="{{THEMECOLOR}}">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <link rel="icon" href="/favicon.png">
 <link rel="manifest" href="/manifest.webmanifest">
@@ -825,6 +835,7 @@ button.b.acc{background:linear-gradient(135deg,#5b9bff,#3d7ef0);box-shadow:0 6px
 @keyframes hkToast{from{opacity:0;transform:translate(-50%,10px)}to{opacity:1;transform:translate(-50%,0)}}
 @media (hover:hover){.t:hover{border-color:rgba(255,255,255,.11)}button.b:hover{filter:brightness(1.12)}}
 @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important;scroll-behavior:auto!important}}
+{{LOOKCSS}}
 </style></head><body>
 <div id="login" style="display:none">
   <img src="/icon-512.png" alt=""><h2 style="text-transform:none;color:var(--fg);font-size:22px;letter-spacing:0">{{APP}}</h2>
@@ -852,7 +863,8 @@ button.b.acc{background:linear-gradient(135deg,#5b9bff,#3d7ef0);box-shadow:0 6px
 <div id="vh"><div class="top"><b>📴 Unterwegs verbinden</b><button class="b" onclick="closeOv('vh')">Fertig</button></div><div class="sb" id="vh_b"></div></div>
 <div id="app" style="display:none">
 <header><img src="/icon-512.png" alt=""><h1>Haus<span>kern</span></h1><div id="st"><span class="dot" id="dot"></span><span id="stt">verbinde …</span></div><button class="b" id="bh" style="padding:6px 10px;font-size:16px" onclick="openHist()" aria-label="Verlauf">📈</button><button class="b" id="bc" style="padding:6px 10px;font-size:16px" onclick="openCalc()" aria-label="Druckkosten">🧮</button><button class="b" id="bs" style="padding:6px 10px;font-size:16px;display:none" onclick="openSettings()" aria-label="Einstellungen">⚙</button><button class="b" id="bu" style="padding:6px 10px;font-size:13px;flex-shrink:0;white-space:nowrap" onclick="logout()" aria-label="Abmelden">👤</button></header><div id="off" onclick="vpnHelp()"></div><div id="wn" onclick="openWN()"></div><div id="news" onclick="openLog()"></div>
-<main id="main"></main><div id="diag"></div></div>
+<main id="main"></main><div id="diag"></div>
+<nav id="bn"><button data-k="start" class="a" onclick="navGo('start')" aria-label="Start">ICON_home<span>Start</span></button><button data-k="geraete" onclick="navGo('geraete')" aria-label="Geräte">ICON_grid<span>Geräte</span></button><button data-k="kameras" onclick="navGo('kameras')" aria-label="Kameras">ICON_video<span>Kameras</span></button><button data-k="verlauf" id="bnv" onclick="navGo('verlauf')" aria-label="Verlauf">ICON_chart<span>Verlauf</span></button><button data-k="mehr" onclick="navGo('mehr')" aria-label="Mehr">ICON_more<span>Mehr</span></button></nav></div>
 <div id="rmv"><div class="top"><b style="font-size:18px;flex:1" id="rmt">📺 Fernbedienung</b><button class="b" onclick="RMK=null;closeOv('rmv')">Fertig</button></div><div class="sb" id="rmbody"></div></div>
 <div id="wxv"><div class="top"><b style="font-size:18px;flex:1">⛈ Unwetterwarnungen</b><button class="b" onclick="closeOv('wxv')">Fertig</button></div><div class="sb" id="wxbody"></div></div>
 <div id="rcv"><div class="top"><b style="font-size:18px;flex:1" id="rctitle">🎥 Aufnahmen</b><button class="b" onclick="closeOv('rcv')">Fertig</button></div><div class="sb" id="rcbody"></div></div>
@@ -878,7 +890,7 @@ async function api(path,body){const r=await fetch(path,body?{method:"POST",heade
 let TFA_PIN="";
 async function login(){const step2=!!TFA_PIN,pin=step2?TFA_PIN:$("#pin").value,code=step2?$("#tfa").value.trim():"";$("#lerr").textContent="";
  const r=await fetch("/api/login",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(step2?{pin,code}:{pin}),credentials:"same-origin"});
- if(r.ok){tfaReset();$("#login").style.display="none";$("#app").style.display="block";load();return}
+ if(r.ok){if(/weiter=nas/.test(location.search)){location.href="/nas";return}tfaReset();$("#login").style.display="none";$("#app").style.display="block";load();return}
  const j=await r.json().catch(()=>({}));
  if(j.need_code){TFA_PIN=pin;$("#pin").style.display="none";$("#tfa").style.display="";$("#tfab").style.display="";
   $("#lhint").textContent="🔐 Code aus deiner Authenticator-App – oder einer deiner Notfallcodes";$("#tfa").value="";setTimeout(()=>$("#tfa").focus(),100);
@@ -893,23 +905,54 @@ $("#tfa").addEventListener("input",e=>{const v=e.target.value.replace(/\s/g,"");
 function showLogin(){$("#app").style.display="none";$("#login").style.display="block";setTimeout(()=>(TFA_PIN?$("#tfa"):$("#pin")).focus(),100)}
 async function act(o,msg){try{const r=await api("/api/action",o);const j=await r.json();toast(j.ok?(msg||j.msg||"OK"):("⚠ "+(j.msg||"Fehler")));setTimeout(load,700)}catch(e){}}
 async function load(){if(busy)return;busy=true;try{const r=await api("/api/state");if(r.status==503){const j=await r.json();if(j.setup){showSetup();return}$("#stt").textContent=j.error;return}
- S=await r.json();backOnline();cacheState();$("#login").style.display="none";$("#setup").style.display="none";$("#app").style.display="block";render();checkVer();if($("#gv").style.display=="block"&&!window.matchMedia("print").matches)renderGuest();
+ S=await r.json();if(S.me&&S.me.look&&S.me.look!=curLook())hkLook(S.me.look);backOnline();cacheState();$("#login").style.display="none";$("#setup").style.display="none";$("#app").style.display="block";render();checkVer();if($("#gv").style.display=="block"&&!window.matchMedia("print").matches)renderGuest();
  $("#dot").style.background=(R("net")<1||(S.net&&S.net.online))?"var(--ok)":"var(--bad)";$("#stt").textContent="aktualisiert "+new Date().toLocaleTimeString("de-DE",{hour:"2-digit",minute:"2-digit"})}
  catch(e){if(e!=="login"){$("#dot").style.background="var(--bad)";$("#stt").textContent="keine Verbindung";goneOffline()}}finally{busy=false}}
 const SECAREA={"Personen":"home","Termine":"home","Listen":"lists","Szenen":"smart","Smart Home":"smart","Kameras":"cams","3D-Druck":"printers","Netzwerk":"net"};
 function R(a){return S&&S.me&&S.me.rights?(S.me.rights[a]||0):2}
-function sec(t,html){const a=SECAREA[t];if(a&&R(a)<1)return "";const ro=a&&a!="home"&&R(a)==1;return html?`<h2>${t}${ro?' <span class="s" style="font-weight:400">· nur ansehen</span>':""}</h2><div class="grid${ro?" ro":""}">${html}</div>`:""}
+function sec(t,html){const a=SECAREA[t];if(a&&R(a)<1)return "";const ro=a&&a!="home"&&R(a)==1;return html?`<h2 id="sec_${t.replace(/\W/g,"")}">${t}${ro?' <span class="s" style="font-weight:400">· nur ansehen</span>':""}</h2><div class="grid${ro?" ro":""}">${html}</div>`:""}
 async function logout(){if(!confirm((S.me&&S.me.name?S.me.name+" – ":"")+"auf diesem Handy abmelden?"))return;await fetch("/api/logout",{method:"POST",credentials:"same-origin"});location.reload()}
-function render(){let h="";
+
+const ICP={home:"M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z",user:"M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2 M12 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8z",key:"M7.5 20a4.5 4.5 0 1 0 0-9 4.5 4.5 0 0 0 0 9z M10.7 12.3 20.5 2.5 M17 6l3 3 M14.5 8.5l2 2",
+ printer:"M4 3h16v18H4z M4 8h16 M8 12h8 M12 12v5",plug:"M9 2v5 M15 2v5 M6 7h12v4a6 6 0 0 1-12 0z M12 17v5",thermo:"M14 14.8V4a2 2 0 0 0-4 0v10.8a4 4 0 1 0 4 0z",
+ light:"M9 18h6 M10 22h4 M12 2a7 7 0 0 0-4 12.7V17h8v-2.3A7 7 0 0 0 12 2z",bolt:"M13 2 4 14h7l-1 8 9-12h-7z",wifi:"M2 8.8a15 15 0 0 1 20 0 M5 12.4a10 10 0 0 1 14 0 M8.5 15.9a5 5 0 0 1 7 0 M12 19.5h.01",
+ grid:"M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z",video:"M3 6h12v12H3z M15 10l6-3v10l-6-3",chart:"M3 3v18h18 M7 15l4-4 3 3 6-6",
+ more:"M4 6h16 M4 12h16 M4 18h10",arrow:"M7 17 17 7 M8 7h9v9",check:"M5 12l5 5L20 7",list:"M8 6h13 M8 12h13 M8 18h13 M3 6h.01 M3 12h.01 M3 18h.01"};
+function IC(n,sz){return `<svg width="${sz||20}" height="${sz||20}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="${ICP[n]||ICP.grid}"/></svg>`}
+function IB(n){return `<div class="ib">${IC(n)}</div>`}
+function dayWord(){const h=new Date().getHours();return h<11?"Guten Morgen":h<17?"Hallo":h<22?"Guten Abend":"Gute Nacht"}
+function hero(){const me=S.me&&S.me.name&&S.me.name!="Hauptnutzer"?S.me.name:"";const P=(S.persons||[]).filter(p=>!p.item);
+ const home=P.filter(p=>p.home).length;const W=S.weather;const pr=(S.printers||[]).find(p=>["RUNNING","PREPARE","PAUSE"].includes(p.state));
+ const chips=[];if(P.length)chips.push(`<span><i class="${home?"g":""}"></i>${home==P.length?"Alle zu Hause":home?home+" von "+P.length+" zu Hause":"Niemand zu Hause"}</span>`);
+ if(S.energy)chips.push(`<span>${IC("bolt",14)}${fmt(S.energy.power)} W</span>`);if(W&&W.current)chips.push(`<span>${W.emoji} ${Math.round(W.current.temp)}° ${esc(W.text||"")}</span>`);
+ const av=P.slice(0,4).map(p=>`<b class="${p.home?"h":""}" title="${esc(p.name)}">${esc((p.name||"?").slice(0,1).toUpperCase())}</b>`).join("")+(P.length>4?`<b class="more">+${P.length-4}</b>`:"");
+ const btn=pr?`<button class="hbtn" onclick="goSec('prn_${esc(pr.key).replace(/\W/g,"")}')">${IC("printer",16)} Druck · ${pr.percent||0} %</button>`:(S.scenes&&S.scenes.length?`<button class="hbtn" onclick="goSec('sec_Szenen')">${IC("arrow",16)} Szenen</button>`:(R("history")?`<button class="hbtn" onclick="openHist()">${IC("chart",16)} Verlauf</button>`:""));
+ const d=new Date();const ds=["Sonntag","Montag","Dienstag","Mittwoch","Donnerstag","Freitag","Samstag"][d.getDay()]+", "+d.getDate()+". "+["Januar","Februar","März","April","Mai","Juni","Juli","August","September","Oktober","November","Dezember"][d.getMonth()];
+ return `<div class="hero"><div class="hd2"><div><div class="hds">${ds}</div><div class="hl">${dayWord()}${me?`, <em>${esc(me)}</em>`:""}</div></div>${av?`<div class="av">${av}</div>`:""}</div>
+ <div class="hsub">${home&&P.length?"Dein Zuhause läuft – alles im Blick.":"Alles ruhig zu Hause."}</div><div class="hrow">${btn}<div class="hch">${chips.join("")}</div></div></div>`}
+function stats(){let a="";const E=S.energy;
+ if(E){const hs=(E.hist||[]).slice(-9);const mx=Math.max(1,...hs);a+=`<div class="sc" ${R("power")?'onclick="openPower()"':""}><div class="sh"><span>Strom jetzt</span>${R("power")?IC("arrow",16):""}</div><div class="sv">${fmt(E.power)}<small> W</small></div>
+  ${hs.length>2?`<div class="pills">${hs.map((v,i)=>`<i class="${i==hs.length-1?"now":""}" style="height:${Math.max(12,v/mx*100)}%">${i==hs.length-1?`<em>${Math.round(v)}</em>`:""}</i>`).join("")}</div>`:""}
+  <div class="sf">${E.month_eur!=null?"Monat "+ceur(E.month_eur)+(E.over_budget?" ⚠":""):E.count+" Messsteckdosen"}</div></div>`}
+ const pr=(S.printers||[]).find(p=>["RUNNING","PREPARE","PAUSE"].includes(p.state));const n=S.net||{};
+ if(pr)a+=`<div class="sc" onclick="goSec('prn_${esc(pr.key).replace(/\W/g,"")}')"><div class="sh"><span>${esc(pr.name)}</span>${IC("arrow",16)}</div><div class="sv">${pr.percent||0}<small> %</small></div><div class="bar seg"><i style="width:${pr.percent||0}%"></i></div><div class="sf">${esc(pr.eta||pr.state_text||"")}</div></div>`;
+ else if(S.net)a+=`<div class="sc" onclick="goSec('sec_Netzwerk')"><div class="sh"><span>Heimnetz</span>${IC("arrow",16)}</div><div class="sv">${n.hosts??"–"}<small> online</small></div><div class="sf">${n.online?"Internet ok":"⚠ offline"} · ↓ ${esc(n.down||"–")}</div></div>`;
+ return a?`<div class="scs">${a}</div>`:""}
+function goSec(id){const e=document.getElementById(id);if(e)window.scrollTo({top:e.getBoundingClientRect().top+window.scrollY-70,behavior:"smooth"})}
+function navGo(k){document.querySelectorAll("#bn button").forEach(b=>b.classList.toggle("a",b.dataset.k==k));
+ if(k=="start")window.scrollTo({top:0,behavior:"smooth"});else if(k=="geraete")goSec("sec_SmartHome");else if(k=="kameras")goSec("sec_Kameras");
+ else if(k=="verlauf")openHist();else if(k=="mehr"){if(canSettings())openSettings();else logout()}
+ if(k=="verlauf"||k=="mehr")setTimeout(()=>navGo("start"),400)}
+function render(){let h=hero()+stats();
  const WA=(S.weather&&S.weather.alerts)||[];
  if(WA.length)h+=WA.slice(0,2).map(a=>`<div class="wxab" style="--wc:${a.color}" onclick="openWxa()"><span>${a.icon}</span><div><b>${esc(a.headline.replace(/^Amtliche /,""))}</b><div class="s" style="margin:0">${esc(a.level_name)}${a.when?" · "+esc(a.when):""} · antippen für Details</div></div></div>`).join("")+(WA.length>2?`<div class="s" style="margin:4px 6px" onclick="openWxa()">+ ${WA.length-2} weitere Warnungen ›</div>`:"");
  if(S.vacation&&S.vacation.active&&R("smart")>=1)h+=`<div class="vacb" ${R("smart")>=2?`onclick="openSec('vacation')"`:""}>🏖 Urlaubsmodus ${esc(S.vacation.text.replace(/^an ?/,""))||"an"}</div>`;
- $("#bh").style.display=R("history")?"":"none";$("#bc").style.display=R("calc")?"":"none";$("#bs").style.display=canSettings()?"":"none";
+ $("#bh").style.display="none";$("#bc").style.display=R("calc")?"":"none";$("#bs").style.display="none";$("#bnv").style.display=R("history")?"":"none";
  $("#bu").innerHTML="👤"+(S.me&&S.me.name&&S.me.name!="Hauptnutzer"?'<span class="un"> '+esc(S.me.name.length>7?S.me.name.slice(0,6)+"…":S.me.name)+"</span>":"");
  const W=S.weather;if(W){const c=W.current;h+=`<div class="t wide" style="margin-top:12px;display:flex;gap:14px;align-items:center;flex-wrap:wrap"><div style="font-size:44px;line-height:1">${W.emoji}</div>
   <div style="flex:1;min-width:150px"><div class="big" style="margin:0;font-size:30px">${Math.round(c.temp)}°</div><div class="n" style="padding:0">${esc(W.text)}</div><div class="s">${esc(W.place)}${W.sub?" · "+esc(W.sub):""}</div>${W.warn?`<div class="s" style="color:${W.warn_color||"var(--amb)"};font-weight:600">${esc(W.warn)}</div>`:""}</div>
   <div style="display:flex;gap:10px;width:100%;justify-content:space-between">${W.days.map(d=>`<div style="text-align:center;font-size:12px;flex:1"><div class="s" style="margin:0">${esc(d.label)}</div><div style="font-size:20px">${d.emoji}</div><b>${Math.round(d.max)}°</b> <span class="s">${Math.round(d.min)}°</span>${d.prob>=30?`<div style="color:#5ab0ff">💧${d.prob}%</div>`:""}</div>`).join("")}</div></div>`}
- h+=sec("Personen",S.persons.map(p=>`<div class="t ${p.home?"on":""}"><div class="n">${p.item?"🔑 ":""}${esc(p.name)}</div><div class="s">${p.home?"seit "+esc(p.since):(p.item?"weg seit ":"unterwegs seit ")+esc(p.since)}</div><div class="big" style="color:${p.home?"var(--ok)":"var(--mut)"}">${p.home?(p.item?"✔ da":"🏠 zu Hause"):(p.item?"weg":"unterwegs")}</div></div>`).join("")+(S.vacation&&R("smart")>=1?vacTile(S.vacation):""));
+ h+=sec("Personen",S.persons.map(p=>`<div class="t ${p.home?"on":""}">${IB(p.item?"key":(p.home?"home":"user"))}<div class="n">${esc(p.name)}</div><div class="s">${p.home?"seit "+esc(p.since):(p.item?"weg seit ":"unterwegs seit ")+esc(p.since)}</div><div class="big" style="color:${p.home?"var(--ok)":"var(--mut)"}">${p.home?(p.item?"✔ da":"🏠 zu Hause"):(p.item?"weg":"unterwegs")}</div></div>`).join("")+(S.vacation&&R("smart")>=1?vacTile(S.vacation):""));
  if(S.agenda&&S.agenda.length){let a="",ld=null;for(const e of S.agenda){if(e.day!==ld){a+=`<div class="day">${esc(e.day)}</div>`;ld=e.day}
   a+=`<div class="ag"><span class="c" style="background:${esc(e.color||"#4f8ff7")}"></span><span class="tm">${esc(e.time)}</span><span>${esc(e.title)}</span></div>`}
   h+=sec("Termine",`<div class="t wide">${a}</div>`)}
@@ -925,18 +968,18 @@ function render(){let h="";
    if(p.light!==null)b+=`<button class="b" onclick="act({key:'${p.key}',action:'light',value:${!p.light}})">Licht ${p.light?"aus":"an"}</button>`;
    if(p.tl&&p.tl.mode=="ask"){const on=p.tl.armed||p.tl.rec!=null;b+=`<button class="b ${on?"acc":""}" onclick="act({key:'${p.key}',action:'timelapse',value:${!on}})">🎬 Zeitraffer ${on?"an":"aus"}</button>`}}
   if(p.tl&&(p.tl.mode!="off"||p.tl.rec!=null))b+=`<button class="b view" onclick="openTL()">🎬 Videos</button>`;
-  return `<div class="t wide ${busy?"on":""}"><div class="n">${esc(p.name)}</div><div class="s">${esc(p.connected?p.state_text:(p.error||"nicht verbunden"))}${p.file?" · "+esc(p.file):""}</div>
-  ${p.connected?`<div class="bar"><i style="width:${p.percent||0}%"></i></div><div class="row" style="justify-content:space-between"><span class="big" style="margin:0">${p.percent||0} %</span><span class="s">${esc(p.eta||"")}<br>${esc(p.layers?("Schicht "+p.layer+" / "+p.layers):"")}</span></div>
+  return `<div class="t wide ${busy?"on":""}" id="prn_${esc(p.key).replace(/\W/g,"")}">${IB("printer")}<div class="n">${esc(p.name)}</div><div class="s">${esc(p.connected?p.state_text:(p.error||"nicht verbunden"))}${p.file?" · "+esc(p.file):""}</div>
+  ${p.connected?`<div class="bar seg"><i style="width:${p.percent||0}%"></i></div><div class="row" style="justify-content:space-between"><span class="big" style="margin:0">${p.percent||0} %</span><span class="s">${esc(p.eta||"")}<br>${esc(p.layers?("Schicht "+p.layer+" / "+p.layers):"")}</span></div>
   <div class="temps">${p.temps.map(t=>`<div>${esc(t[0])}<b>${esc(t[1])}</b></div>`).join("")}</div>${p.ams.length?`<div class="ams">${p.ams.map(a=>`<i class="${a.active?"a":""}" style="background:${a.color||"transparent"}"></i>`).join("")}</div>`:""}
   ${p.cost?`<div class="s" style="margin-top:8px;color:var(--amb)">${esc(p.cost)}</div>`:""}`:""}${p.spaghetti?`<div class="s" style="margin-top:8px;color:var(--bad);font-weight:600">🍝 Die KI im Drucker meldet einen möglichen Fehldruck – bitte nachsehen</div>`:""}${p.ai?`<div class="s" style="margin-top:6px;${p.ai_off?"color:var(--amb)":""}">${esc(p.ai)}${p.ai_off?" – einschalten am Drucker oder in Bambu Studio (Druckoptionen)":""}</div>`:""}${p.tl&&p.tl.rec!=null?`<div class="s" style="margin-top:6px;color:var(--bad)">● 🎬 Zeitraffer läuft · ${p.tl.rec} Bilder</div>`:(p.tl&&p.tl.armed?`<div class="s" style="margin-top:6px">🎬 Zeitraffer startet mit dem Druck</div>`:(p.tl&&p.tl.mode=="always"?`<div class="s" style="margin-top:6px">🎬 Zeitraffer bei jedem Druck</div>`:""))}${amsHtml(p)}<div class="row">${b}${R("calc")?'<button class="b view" onclick="openCalc()">🧮 Kosten</button>':""}</div></div>`}).join("")+(S.filament?filTile(S.filament):""));
- h+=sec("Smart Home",(S.energy?`<div class="t" ${R("power")?'onclick="openPower()" style="cursor:pointer"':""}><div class="n">Verbrauch jetzt</div><div class="s" style="${S.energy.over_budget?"color:var(--bad)":""}">${S.energy.month_eur!=null?"Monat "+ceur(S.energy.month_eur)+" · ≈ "+ceur(S.energy.prog_eur,0)+(S.energy.over_budget?" ⚠":""):S.energy.count+(S.energy.count==1?" Messsteckdose":" Messsteckdosen")}</div><div class="big" style="color:var(--amb)">${fmt(S.energy.power)} W</div><div class="s">${R("power")?"⚡ Stromkosten ansehen ›":""}</div></div>`:"")+(S.appliances||[]).map(applTile).join("")+(S.battery?batTile(S.battery):"")+(S.heating?`<div class="t" onclick="openHeat()" style="cursor:pointer"><div class="n">🔥 Heizungs-Check</div><div class="s">Hinweise aus dem Temperaturverlauf</div><div class="big" style="font-size:16px">ansehen ›</div></div>`:"")+S.smart.map(d=>{
+ h+=sec("Smart Home",""+(S.appliances||[]).map(applTile).join("")+(S.battery?batTile(S.battery):"")+(S.heating?`<div class="t" onclick="openHeat()" style="cursor:pointer"><div class="n">🔥 Heizungs-Check</div><div class="s">Hinweise aus dem Temperaturverlauf</div><div class="big" style="font-size:16px">ansehen ›</div></div>`:"")+S.smart.map(d=>{
   if(!d.present)return `<div class="t off"><div class="n">${esc(d.name)}</div><div class="s">nicht erreichbar</div></div>`;
-  if(d.thermostat)return `<div class="t"><div class="n">${esc(d.name)}</div><div class="s">${d.window?"Fenster offen · ":""}Soll ${esc(d.soll_txt)}${d.battery_low?" · 🔋 schwach":""}</div><div class="row" style="justify-content:space-between"><span class="big" style="margin:0;color:var(--heat)">${d.ist!=null?fmt(d.ist)+" °C":"–"}</span><span><button class="b" onclick="setT('${d.key}',${d.soll},-0.5)">−</button> <button class="b" onclick="setT('${d.key}',${d.soll},0.5)">+</button></span></div></div>`;
+  if(d.thermostat)return `<div class="t">${IB("thermo")}<div class="n">${esc(d.name)}</div><div class="s">${d.window?"Fenster offen · ":""}Soll ${esc(d.soll_txt)}${d.battery_low?" · 🔋 schwach":""}</div><div class="row" style="justify-content:space-between"><span class="big" style="margin:0;color:var(--heat)">${d.ist!=null?fmt(d.ist)+" °C":"–"}</span><span><button class="b" onclick="setT('${d.key}',${d.soll},-0.5)">−</button> <button class="b" onclick="setT('${d.key}',${d.soll},0.5)">+</button></span></div></div>`;
   const MC={bad:"var(--bad)",warn:"var(--amb)",ok:"var(--ok)",mut:"var(--mut)"};
   if(d.sensor_txt&&d.power==null)return `<div class="t ${d.sensor_mood=="bad"?"alarm":""}"><div class="n">${esc(d.name)}</div><div class="s">${esc(d.kind)}${d.vendor?" · "+esc(d.vendor):""}${d.battery_low?" · 🔋 schwach":""}</div><div class="big" style="color:${MC[d.sensor_mood]||"var(--fg)"}">${esc(d.sensor_txt)}</div>${d.temp!=null?`<div class="s">${fmt(d.temp)} °C</div>`:""}</div>`;
   if(d.media){const k=d.media.keys||[];return `<div class="t ${d.on?"on":""}">${d.switchable?`<button class="sw ${d.on?"on":""}" onclick="act({key:'${d.key}',action:'toggle'},'${esc(d.name)} ${d.on?"aus":"an"}')"></button>`:""}<div class="n">${esc(d.name)}</div><div class="s">${d.on?"An":"Aus"}${d.vendor&&d.vendor!=d.name?" · "+esc(d.vendor):""}</div><div class="big" style="font-size:${(d.media.now||"").length>12?17:22}px;color:${d.on?"var(--amb)":"var(--mut)"}">${esc(d.media.now||(d.on?"läuft":"aus"))}</div><div class="row">${d.on&&d.media.box=="sky"?`<button class="b" onclick="mkey('${d.key}','pause')">❚❚</button><button class="b" onclick="mkey('${d.key}','play')">▶</button>`:(d.on&&k.includes("vol_up")?`<button class="b" onclick="mkey('${d.key}','vol_down')">🔉</button><button class="b" onclick="mkey('${d.key}','vol_up')">🔊</button>`:"")}<button class="b view" onclick="openRemote('${d.key}')">🎛 Fernbedienung</button></div></div>`}
   const lv=d.level!=null&&d.power==null;
-  return `<div class="t ${d.on?"on":""}">${d.switchable?`<button class="sw ${d.on?"on":""}" onclick="act({key:'${d.key}',action:'toggle'},'${esc(d.name)} ${d.on?"aus":"an"}')"></button>`:""}<div class="n">${esc(d.name)}</div><div class="s">${d.switchable?(d.on?"An":"Aus"):esc(d.kind)}${d.vendor?" · "+esc(d.vendor):""}${d.energy!=null?" · "+fmt(d.energy)+" kWh":""}</div>
+  return `<div class="t ${d.on?"on":""}">${d.switchable?`<button class="sw ${d.on?"on":""}" onclick="act({key:'${d.key}',action:'toggle'},'${esc(d.name)} ${d.on?"aus":"an"}')"></button>`:""}${IB(lv?"light":(d.power!=null?"plug":"bolt"))}<div class="n">${esc(d.name)}</div><div class="s">${d.switchable?(d.on?"An":"Aus"):esc(d.kind)}${d.vendor?" · "+esc(d.vendor):""}${d.energy!=null?" · "+fmt(d.energy)+" kWh":""}</div>
   ${lv?`<div class="row" style="justify-content:space-between"><span class="big" style="margin:0;color:${d.on?"var(--amb)":"var(--mut)"}">${d.on?d.level+" %":"aus"}</span><span><button class="b" onclick="act({key:'${d.key}',action:'level',value:${Math.max(0,(d.on?d.level:0)-10)}})">−</button> <button class="b" onclick="act({key:'${d.key}',action:'level',value:${Math.min(100,(d.on?d.level:0)+10)}})">+</button></span></div>`:`<div class="big" style="color:${d.power>0.5?"var(--amb)":"var(--fg)"}">${d.power!=null?fmt(d.power)+" W":(d.temp!=null?fmt(d.temp)+" °C":"")}</div>`}</div>`}).join(""));
  const n=S.net||{};h+=sec("Netzwerk",`<div class="t"><div class="n">Internet</div><div class="s">${n.online?"Online":"Offline"}</div><div class="big" style="font-size:16px">↓ ${esc(n.down||"–")}<br>↑ ${esc(n.up||"–")}</div></div>
   <div class="t"><div class="n">Geräte</div><div class="s">im Heimnetz</div><div class="big">${n.hosts??"–"} online</div></div>`+(S.guest?guestTile(S.guest):"")+(S.devices||[]).map(d=>{const off=(d.children||[]).filter(k=>!k.online).map(k=>k.name);return `<div class="t ${d.online?"on":""}"><div class="n">${esc(d.name)}</div><div class="s">${esc(d.category||"Gerät")}</div><div class="big" style="font-size:16px;color:${d.online?"var(--ok)":"var(--mut)"}">${d.online?"● online":"○ offline"}</div>${(d.children||[]).length||(d.radio||[]).length?`<div class="s" style="${off.length?"color:var(--amb)":""}">${esc(off.length?"⚠ offline: "+off.join(", "):d.sub)}</div>`:""}</div>`}).join("")+(S.wol||[]).map(w=>`<div class="t ${w.online?"on":""}"><div class="n">${esc(w.name)}</div><div class="s">Wake-on-LAN</div>${w.online?'<div class="big" style="color:var(--ok)">● an</div>':(w.busy?'<div class="big" style="color:var(--amb);font-size:16px">weckt …</div>':`<div class="row"><button class="b acc" onclick="act({key:'${w.key}',action:'wake'})">⏻ Aufwecken</button></div>`)}</div>`).join("")+S.wlan.map(w=>`<div class="t ${w.enabled?"on":""}"><button class="sw ${w.enabled?"on":""}" onclick="if(confirm('WLAN ${esc(w.ssid)} (${esc(w.band)}) ${w.enabled?"ausschalten":"einschalten"}?'))act({key:'${w.key}',action:'wlan',value:${!w.enabled}})"></button><div class="n">${esc(w.ssid)}</div><div class="s">${esc(w.box?w.box+" · ":"")}${esc(w.band)}</div><div class="big" style="font-size:16px">${w.clients??"–"} Geräte</div></div>`).join(""));
@@ -1169,8 +1212,21 @@ function svBack(){SV.stack.pop();const v=SV.stack.pop();if(!v){svMenu();return}v
 function svShow(title,html,again){$("#sv_t").textContent=title;$("#sv_b").innerHTML=html;$("#sv").scrollTop=0;if(again)SV.stack.push(again);$("#sv_back").style.visibility=SV.stack.length>1||SV.flow?"visible":"hidden"}
 async function aGet(p){const r=await api(p);return r.json()}
 async function aPost(p,b){const r=await api(p,b);return r.json()}
+function curLook(){return document.documentElement.getAttribute("data-look")||"salbei"}
+const LOOKPV={salbei:'<div class="pv2 sb"><i class="h" style="height:40px"></i><div class="r"><i class="m"></i><i></i></div><div class="r"><i></i><i style="background:#f8d4bd"></i></div></div>',
+ glas:'<div class="pv2 g"><i class="h" style="height:30px"></i><div class="r"><i></i><i></i></div><div class="r"><i></i><i class="h"></i></div></div>',
+ klar:'<div class="pv2 k"><i class="h" style="height:30px"></i><div class="r"><i></i><i style="background:rgba(255,255,255,.55);box-shadow:none"></i></div><div class="r"><i></i><i></i></div></div>',
+ bento:'<div class="pv2 b2"><i class="h" style="height:44px"></i><div class="r"><i class="x"></i><i class="y"></i></div><div class="r"><i></i><i style="background:#a8c7ff"></i></div></div>',
+ cockpit:'<div class="pv2 c"><i class="h" style="height:30px"></i><div class="r"><i></i><i></i></div><i style="height:36px;background:linear-gradient(90deg,transparent,rgba(61,255,154,.25)),#0b1218"></i></div>'};
+async function svLook(){const d=await aGet("/api/admin?s=look");const cur=curLook();
+ const h=`<div class="hint">Jeder sucht sich seinen Look selbst aus – gilt auf all deinen Geräten. Am PC gibt es dieselben vier unter ⋯ Mehr → 🎨 Aussehen.</div><div class="lk">`+
+  (d.looks||[]).map(o=>`<div class="o ${o.id==cur?"on":""}" onclick="setLook('${o.id}')">${LOOKPV[o.id]||""}<b>${o.id==cur?"✓ ":""}${esc(o.title)}</b><small>${esc(o.sub)}</small></div>`).join("")+`</div>`;
+ svShow("🎨 Aussehen",h,svLook)}
+async function setLook(v){hkLook(v);if(S&&S.me)S.me.look=v;SV.stack.pop();svLook();
+ const j=await aPost("/api/admin",{s:"look",op:"set",values:{look:v}}).catch(()=>null);if(j&&j.msg)toast(j.msg)}
 async function svMenu(){SV.stack=[];let h="";
  h+=`<div class="li" onclick="svSection('siri')"><div class="tx"><div class="tt">🗣 Siri-Kurzbefehle</div><div class="su">„Hey Siri, Schreibtisch aus“ – einmal einrichten</div></div><div class="ch">›</div></div>`;
+ h+=`<div class="li" onclick="svLook()"><div class="tx"><div class="tt">🎨 Aussehen</div><div class="su">${esc(({salbei:"Salbei & Pfirsich",glas:"A · Glas & Licht",klar:"B · Klar & ruhig",bento:"C · Bento bunt",cockpit:"D · Cockpit"})[curLook()]||"")} – such dir deinen Look aus</div></div><div class="ch">›</div></div>`;
  h+=`<div class="li" onclick="svSection('twofa')"><div class="tx"><div class="tt">🔐 Zwei-Faktor-Anmeldung</div><div class="su">${S.me&&S.me.tfa?"✅ an – Code aus der Authenticator-App":"Zusätzlich zur PIN ein Code vom Handy"}</div></div><div class="ch">›</div></div>`;
  h+=`<div class="li" onclick="svSection('bugreport')"><div class="tx"><div class="tt">🐞 Problem melden</div><div class="su">Etwas klappt nicht? Hier melden</div></div><div class="ch">›</div></div>`;
  if(R("automations")>=1){h+=`<div class="li" onclick="autoList()"><div class="tx"><div class="tt">🤖 Automationen</div><div class="su">Wenn … dann … – ansehen${R("automations")>=2?", anlegen und ändern":""}</div></div><div class="ch">›</div></div>`}
@@ -1321,10 +1377,14 @@ function healthTile(){const h=S.health;if(!h||R("system")<1)return"";const bad=h
  const bk=h.backup_last?("💾 Sicherung "+(h.backup_ok?"":"⚠ ")+tShort(h.backup_last)):"💾 noch keine Sicherung";
  return `<div class="t wide"><div class="n">${h.pi?"🍓 "+esc(h.model||"Raspberry Pi"):"🖥 "+esc(h.model||"Heimserver")}</div><div class="s">${esc(h.storage)} · ${String(h.free_gb).replace(".",",")} GB frei${h.disk?" · SSD "+esc(h.disk):""}${h.temp!=null?" · "+String(h.temp).replace(".",",")+" °C":""} · läuft seit ${esc(h.uptime)}</div>
  ${bad?h.problems.map(p=>`<div class="s" style="color:var(--${p.level=="bad"?"bad":"amb"});margin-top:4px">${esc(p.title)}</div>`).join(""):`<div class="big" style="font-size:16px;color:var(--ok)">alles in Ordnung</div>`}<div class="s" style="margin-top:4px">${bk}</div></div>`}
+function nasTile(){const n=S.nas;if(!n||R("nas")<1)return"";const col={gut:"ok",beobachten:"amb",kritisch:"bad"}[n.worst]||"mut";
+ const txt={gut:"alle Platten gesund",beobachten:"Hinweis zu einer Platte",kritisch:"⚠ eine Platte braucht Hilfe"}[n.worst]||"";
+ const sub=n.configured?((n.free_text?n.free_text+" frei · ":"")+(n.running?"sichert gerade …":n.last_ts?"Sicherung "+(n.last_ok?"":"⚠ ")+tShort(n.last_ts):"noch keine Sicherung")):n.count+" Platte"+(n.count==1?"":"n")+" gefunden · noch nicht eingerichtet";
+ return `<a class="t wide" href="/nas" style="display:block;color:inherit;text-decoration:none"><div class="n">💽 Speicher &amp; NAS</div><div class="s">${esc(sub)}</div><div class="big" style="font-size:16px;color:var(--${col})">${esc(txt)} ›</div></a>`}
 function renderDiag(){checkNews();if(R("system")<1&&R("history")<1&&!S.me){$("#diag").innerHTML="";return}const d=S.diag||{};const c=d.summary;let t=`<div class="t wide"><div class="n">🩺 Diagnose${d.probe?" (Probelauf)":""}</div>`;
  t+=d.running?`<div class="s">läuft … ${esc(d.progress||"")}</div>`:(c?`<div class="s">zuletzt ${esc(d.time_text)}</div><div class="big" style="font-size:18px">${c.ok} ✅ · ${c.warn} ⚠️ · ${c.bad} ❌</div>`:`<div class="s">Prüft FRITZ!Box, Drucker, Kameras, Kalender, Push …</div>`);
  t+=`<div class="row"><button class="b acc" onclick="act({key:'sys:diag',action:'run'})" ${d.running?"disabled":""}>Jetzt prüfen</button>${c&&!d.running?`<button class="b" onclick="showDiag()">Details</button>`:""}</div><div id="dgl"></div></div>`;
- if(R("system")<1)t="";t=healthTile()+t;
+ if(R("system")<1)t="";t=healthTile()+nasTile()+t;
  t=`<div class="t wide" onclick="openLog()" style="cursor:pointer"><div class="n">📜 Logbuch</div><div class="s">Was passiert ist – wer kam und ging, Drucke, Internet, Schaltungen</div><div class="big" style="font-size:16px">Logbuch öffnen ›</div></div>`+t;
  if(R("history"))t=`<div class="t wide" onclick="openHist()"><div class="n">📈 Verlauf</div><div class="s">Internet, Heizung, Steckdosen und Ping als Diagramm</div><div class="big" style="font-size:16px">Diagramme ansehen ›</div></div>`+t;
  if(!$("#diag").dataset.open)$("#diag").innerHTML=sec("System",t)}
@@ -1345,3 +1405,11 @@ load();setInterval(load,3000);setInterval(()=>{if(!ovKey)refreshCams()},2500);
 document.addEventListener("visibilitychange",()=>{if(!document.hidden)load()});
 </script></body></html>
 """
+import looks as _looks  # noqa: E402 – vier Looks (A–D), siehe looks.py
+PAGE = PAGE.replace("{{LOOKJS}}", _looks.HEAD_JS).replace("{{LOOKCSS}}", _looks.PHONE_CSS)
+for _n, _d in (("home", "M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"),
+               ("grid", "M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z"),
+               ("video", "M3 6h12v12H3z M15 10l6-3v10l-6-3"), ("chart", "M3 3v18h18 M7 15l4-4 3 3 6-6"),
+               ("more", "M4 6h16 M4 12h16 M4 18h10")):
+    PAGE = PAGE.replace("ICON_" + _n, f'<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" '
+                                       f'stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="{_d}"/></svg>')

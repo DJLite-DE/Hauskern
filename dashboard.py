@@ -8,15 +8,12 @@ import time
 import tkinter as tk
 from tkinter import filedialog, ttk
 
-BG, CARD, CARD2 = "#111318", "#1b1e25", "#272b34"
-CARD_ON = "#1b2c47"
-FG, MUTED = "#eceef2", "#8e96a3"
-ACCENT, OK, BAD, WARN = "#4f8ff7", "#3ecf8e", "#f2626b", "#e0a33a"
-AMBER, HEAT, COOL = "#f6c15a", "#ff7849", "#5ab0ff"
-CARD_HOVER, CARD_ON_HOVER = "#20242c", "#20365b"
-SHADOW = "#0a0b0e"
+from theme import (ACCENT, AMBER, BAD, BG, CARD, CARD2, CARD_HOVER, CARD_ON, CARD_ON_HOVER, COOL, DEEP, DIM,  # noqa: F401
+                   EDGE, EDGE_HOVER, EDGE_ON, EDGE_ON_HOVER, FG, HEAT, KNOB, LIGHT, LIGHT_ON, MUTED, OK, RADIUS,
+                   ON_FG, SHADOW, STOP_BG, STOP_FG, TINT_AMBER, TINT_ON, TIP_EDGE, TRACK_DIS, TRACK_OFF, UP_C,
+                   WARN)
 
-TW, TH, GAP = 236, 164, 12  # Kachelgröße
+TW, TH, GAP = 236, 164, 14  # Kachelgröße
 
 
 def fnum(v, digits=1):
@@ -218,6 +215,22 @@ def blend(c1, c2, a):
     return "#%02x%02x%02x" % (round(r1 * a + r2 * (1 - a)), round(g1 * a + g2 * (1 - a)), round(b1 * a + b2 * (1 - a)))
 
 
+def pillbars(c, x1, y1, x2, y2, values):
+    """Pillen-Balken wie im Vorbild (ab 8.16): letzter Wert kräftig, die anderen sanft."""
+    import theme
+    vals = [v for v in values if v is not None]
+    if len(vals) < 2:
+        return
+    mx = max(vals) or 1
+    n = len(vals)
+    step = (x2 - x1) / n
+    w = max(6, step * .64)
+    for i, v in enumerate(vals):
+        cx = x1 + step * i + step / 2
+        top = y2 - max(w, (y2 - y1) * v / mx)
+        rrect(c, cx - w / 2, top, cx + w / 2, y2, w / 2, fill=theme.PILL_ON if i == n - 1 else theme.PILL, outline="")
+
+
 def sparkline(c, x1, y1, x2, y2, values, color, bg=CARD):
     vals = [v for v in values if v is not None]
     if len(vals) < 2:
@@ -268,8 +281,8 @@ class Tile(tk.Canvas):
 
     def _outline(self):
         if self._active:
-            return "#3d64a3" if self._hover else "#2f4f80"
-        return "#363b46" if self._hover else "#252932"
+            return EDGE_ON_HOVER if self._hover else EDGE_ON
+        return EDGE_HOVER if self._hover else EDGE
 
     def set(self, model):
         self.model = model
@@ -279,7 +292,7 @@ class Tile(tk.Canvas):
     def _icon(self, kind, color, active):
         x, y = 14, 14
         img = self.dash.image_for(self.key)
-        tint = "#3a3520" if active and color == AMBER else ("#203048" if active else CARD2)
+        tint = TINT_AMBER if active and color == AMBER else (TINT_ON if active else CARD2)
         self.create_oval(x - 2, y - 2, x + 46, y + 46, fill=tint, outline="")
         if img:
             self.create_image(x + 22, y + 22, image=img)
@@ -289,18 +302,18 @@ class Tile(tk.Canvas):
     def _base(self, active=False, offline=False):
         self.delete("all")
         self._active = active
-        rrect(self, 2, 4, self.w - 1, self.h - 1, 18, fill=SHADOW, outline="")  # weicher Schatten
-        rrect(self, 1, 1, self.w - 2, self.h - 3, 18, fill=self._fill(), outline=self._outline(), tags=("base",))
-        self.create_line(18, 2, self.w - 19, 2, fill="#2a3a58" if active else "#262a33")  # feine Lichtkante oben
+        rrect(self, 2, 4, self.w - 1, self.h - 1, RADIUS, fill=SHADOW, outline="")  # weicher Schatten
+        rrect(self, 1, 1, self.w - 2, self.h - 3, RADIUS, fill=self._fill(), outline=self._outline(), tags=("base",))
+        self.create_line(RADIUS, 2, self.w - RADIUS - 1, 2, fill=LIGHT_ON if active else LIGHT)  # feine Lichtkante oben
 
     def _toggle(self, x, y, on, enabled=True):
         """Schalter rechts oben; Klickfläche bekommt den Tag 'toggle'."""
-        col = ACCENT if on else "#3b404b"
+        col = ACCENT if on else TRACK_OFF
         if not enabled:
-            col = "#2c3038"
+            col = TRACK_DIS
         rrect(self, x, y, x + 46, y + 26, 13, fill=col, outline="", tags=("toggle", "track"))
         kx = x + 33 if on else x + 13
-        self.create_oval(kx - 9, y + 4, kx + 9, y + 22, fill="#ffffff" if enabled else MUTED, outline="",
+        self.create_oval(kx - 9, y + 4, kx + 9, y + 22, fill=KNOB if enabled else MUTED, outline="",
                          tags=("toggle", "knob"))
         self._tg = (on, enabled)
 
@@ -318,7 +331,7 @@ class Tile(tk.Canvas):
         def go(i=0, done=0.0):
             if i >= len(steps):
                 if on:
-                    self.itemconfigure("track", fill="#3b404b")
+                    self.itemconfigure("track", fill=TRACK_OFF)
                 return
             dx = dist * (steps[i] - done)
             self.move("knob", dx, 0)
@@ -331,7 +344,8 @@ class Tile(tk.Canvas):
     def _button(self, x, y, text, tag, color=CARD2, w=None):
         w = w or 12 + 7 * len(text)
         rrect(self, x, y, x + w, y + 28, 10, fill=color, outline="", tags=(tag, "btn"))
-        self.create_text(x + w / 2, y + 14, text=text, fill=FG, font=("Segoe UI Semibold", 9), tags=(tag, "btn"))
+        self.create_text(x + w / 2, y + 14, text=text, fill=ON_FG if color == ACCENT else (STOP_FG if color == STOP_BG else FG),
+                         font=("Segoe UI Semibold", 9), tags=(tag, "btn"))
         return x + w + 8
 
     def _hit(self, event, tag):
@@ -414,7 +428,7 @@ class Tile(tk.Canvas):
         self._base(active=active)
         color = (AMBER if active else MUTED) if on is not None else (HEAT if d["hkr"] else COOL)
         if not present:
-            color = "#555a66"
+            color = DIM
         sens_txt, mood = "", "mut"
         if d.get("sensor"):
             from providers import sensor_text
@@ -502,7 +516,7 @@ class Tile(tk.Canvas):
             sub = f"Monat {fnum(m['month_eur'], 2)} € · ≈ {fnum(m['prog_eur'], 0)} €" + (" ⚠" if m.get("over_budget") else "")
         self._title("Verbrauch jetzt", sub, sub_color=BAD if m.get("over_budget") else MUTED)
         self._big(f"{fnum(m['power'])} W", AMBER)
-        sparkline(self, 120, self.h - 58, self.w - 16, self.h - 32, list(self.dash.total_hist), AMBER)
+        pillbars(self, 140, self.h - 70, self.w - 16, self.h - 22, list(self.dash.total_hist)[-8:])
 
     def _draw_internet(self):
         m = self.model
@@ -514,7 +528,7 @@ class Tile(tk.Canvas):
         if "down" in m:
             self.create_text(16, self.h - 36, text=f"↓ {m['down']}", anchor="w", fill=ACCENT,
                              font=("Segoe UI Semibold", 12))
-            self.create_text(16, self.h - 15, text=f"↑ {m['up']}", anchor="w", fill="#f0883e",
+            self.create_text(16, self.h - 15, text=f"↑ {m['up']}", anchor="w", fill=UP_C,
                              font=("Segoe UI Semibold", 10))
         sparkline(self, 130, self.h - 58, self.w - 16, self.h - 18, list(self.dash.down_hist), ACCENT)
 
@@ -644,7 +658,7 @@ class Tile(tk.Canvas):
         m = self.model
         home = m.get("home")
         self._base(active=bool(home))
-        col = OK if home else (MUTED if home is False else "#555a66")
+        col = OK if home else (MUTED if home is False else DIM)
         item = m.get("item")
         self._icon("Geräte" if item else "Person", col, bool(home))
         if item:
@@ -709,7 +723,7 @@ class Tile(tk.Canvas):
                 self.create_text(x, 96, text=f"{round(d['max'])}°", fill=FG, font=("Segoe UI Semibold", 10))
                 self.create_text(x, 114, text=f"{round(d['min'])}°", fill=MUTED, font=("Segoe UI", 9))
                 if d.get("prob") is not None and d["prob"] >= 30:
-                    self.create_text(x, 134, text=f"{d['prob']}%", fill="#5ab0ff", font=("Segoe UI", 8))
+                    self.create_text(x, 134, text=f"{d['prob']}%", fill=COOL, font=("Segoe UI", 8))
 
     def _draw_ams(self):
         m = self.model
@@ -728,8 +742,8 @@ class Tile(tk.Canvas):
             cx = 16 + slot_w * i + slot_w / 2
             bw = min(46, slot_w - 18)
             x0, x1 = cx - bw / 2, cx + bw / 2
-            col = t["color"] or "#555a66"
-            rrect(self, x0, top, x1, bot, 8, fill=CARD2, outline=FG if t["active"] else "#343944",
+            col = t["color"] or DIM
+            rrect(self, x0, top, x1, bot, 8, fill=CARD2, outline=FG if t["active"] else TIP_EDGE,
                   width=2 if t["active"] else 1)
             if t["empty"]:
                 self.create_text(cx, (top + bot) / 2, text="leer", fill=MUTED, font=("Segoe UI", 9))
@@ -801,7 +815,7 @@ class Tile(tk.Canvas):
     def _draw_camera(self):
         m = self.model
         self.delete("all")
-        rrect(self, 1, 1, self.w - 1, self.h - 1, 16, fill="#0d0e11", outline=CARD2)
+        rrect(self, 1, 1, self.w - 1, self.h - 1, 16, fill=DEEP, outline=CARD2)
         img = m.get("img")
         if img is not None:
             self.create_image(self.w / 2, (self.h - 40) / 2 + 4, image=img)
@@ -825,7 +839,7 @@ class Tile(tk.Canvas):
         col = {"RUNNING": OK, "PAUSE": WARN, "FAILED": BAD, "FINISH": ACCENT}.get(st, MUTED)
         if not p["connected"]:
             col = BAD
-        self._icon("Drucker", col if p["connected"] else "#555a66", busy)
+        self._icon("Drucker", col if p["connected"] else DIM, busy)
         sub = p["state_text"] if p["connected"] else (p["error"] or "verbinde …")
         self._title(p["name"], sub, sub_color=col)
         if p["light"] is not None:
@@ -844,10 +858,14 @@ class Tile(tk.Canvas):
         # Fortschritt
         y = 146
         pct = p["percent"] if isinstance(p["percent"], (int, float)) else 0
-        rrect(self, 16, y, self.w - 16, y + 14, 7, fill=CARD2, outline="")
-        if pct > 0:
-            x2 = 16 + max(14, (self.w - 32) * pct / 100)
-            rrect(self, 16, y, x2, y + 14, 7, fill=col if busy else ACCENT, outline="")
+        # segmentierter Balken wie im Vorbild (ab 8.16)
+        seg, gap = 7, 3
+        n = int((self.w - 32 + gap) // (seg + gap))
+        done = round(n * pct / 100)
+        for i in range(n):
+            x = 16 + i * (seg + gap)
+            self.create_rectangle(x, y, x + seg, y + 14, outline="",
+                                  fill=(col if busy else ACCENT) if i < done else CARD2)
         y = 182
         self.create_text(16, y, text=f"{pct} %" if p["connected"] else "–", anchor="w", fill=FG,
                          font=("Segoe UI Semibold", 20))
@@ -904,7 +922,7 @@ class Tile(tk.Canvas):
             elif st in ("RUNNING", "PREPARE"):
                 btns.append(("Pause", "pause", CARD2))
             if busy:
-                btns.append(("Stopp", "stop", "#5a2629"))
+                btns.append(("Stopp", "stop", STOP_BG))
             for text, tag, color in reversed(btns):
                 w = 12 + 8 * len(text)
                 x -= w
@@ -915,6 +933,120 @@ class Tile(tk.Canvas):
 # --------------------------------------------------------------------------- #
 # Dashboard (scrollbar, Abschnitte, automatischer Umbruch)
 # --------------------------------------------------------------------------- #
+
+class Banner(tk.Canvas):
+    """Begrüßungs-Banner oben auf der Startseite (ab 8.16) – wie die dunkle Karte im Vorbild."""
+    H = 168
+
+    def __init__(self, master, dash):
+        import theme
+        super().__init__(master, bg=BG, highlightthickness=0, height=self.H, width=600)
+        self.dash, self.T = dash, theme
+        self.bind("<Button-1>", self._click)
+        self._btn = None
+        self.after(1500, self._tick)
+
+    def _tick(self):
+        try:
+            self.draw()
+        except Exception:  # noqa: BLE001 – Banner ist nur Schmuck
+            pass
+        self.after(4000, self._tick)
+
+    def _state(self):
+        app = self.dash.app
+        st = getattr(app, "_web_state", None) or {}
+        if not st and hasattr(app, "_build_web_state"):
+            st = app._build_web_state()
+        return st
+
+    def _click(self, e):
+        if self._btn and self._btn[0] <= e.x <= self._btn[2] and self._btn[1] <= e.y <= self._btn[3]:
+            self.dash.scroll_to("3D-Druck")
+
+    def draw(self):
+        import time as _t
+        T = self.T
+        W, H = int(self.cget("width")), self.H
+        self.delete("all")
+        rrect(self, 2, 6, W - 2, H - 2, 30, fill=_mix(T.BANNER_BG, BG, .7), outline="")
+        rrect(self, 0, 0, W - 4, H - 8, 30, fill=T.BANNER_BG, outline="")
+        cx, cy = W - 190, 60
+        for i in range(9, 0, -1):  # weicher Lichtschein
+            r = 14 * i
+            self.create_oval(cx - r, cy - r * .55, cx + r, cy + r * .55,
+                             fill=_mix(T.BANNER_BG, T.BANNER_GLOW, (10 - i) / 10), outline="")
+        st = self._state()
+        lt = _t.localtime()
+        tag = ["Montag", "Dienstag", "Mittwoch", "Donnerstag", "Freitag", "Samstag", "Sonntag"][lt.tm_wday]
+        mon = ["Januar", "Februar", "März", "April", "Mai", "Juni", "Juli", "August", "September", "Oktober",
+               "November", "Dezember"][lt.tm_mon - 1]
+        self.create_text(30, 30, text=f"{tag}, {lt.tm_mday}. {mon}", anchor="w", fill=T.BANNER_MUT, font=("Segoe UI", 9))
+        h = lt.tm_hour
+        greet = "Guten Morgen" if h < 11 else "Hallo" if h < 17 else "Guten Abend" if h < 22 else "Gute Nacht"
+        users = [u for u in self.dash.app.cfg.get("web_users") or [] if u.get("admin")]
+        name = (users[0].get("name") if users else "") or ""
+        if name in ("Hauptnutzer", "Admin"):
+            name = ""
+        g = self.create_text(30, 62, text=greet + ("," if name else ""), anchor="w", fill=T.BANNER_FG,
+                             font=("Segoe UI Semibold", 22))
+        if name:
+            x = (self.bbox(g) or (0, 0, 200, 0))[2] + 8
+            self.create_text(x, 64, text=name, anchor="w", fill=T.BANNER_FG, font=("Georgia", 22, "italic"))
+        P = [p for p in st.get("persons") or [] if not p.get("item")]
+        home = sum(1 for p in P if p.get("home"))
+        self.create_text(30, 94, text="Dein Zuhause läuft – alles im Blick." if home else "Alles ruhig zu Hause.",
+                         anchor="w", fill=T.BANNER_MUT, font=("Segoe UI", 10))
+        # Knopf + Chips
+        y0, y1 = 114, 146
+        pr = next((p for p in st.get("printers") or [] if p.get("state") in ("RUNNING", "PREPARE", "PAUSE")), None)
+        x = 30
+        if pr:
+            txt = f"🖨  Druck · {pr.get('percent') or 0} %"
+            t = self.create_text(x + 18, (y0 + y1) / 2, text=txt, anchor="w", fill=T.BANNER_ACC_FG,
+                                 font=("Segoe UI Semibold", 10))
+            bx = (self.bbox(t) or (0, 0, x + 140, 0))[2] + 18
+            r = rrect(self, x, y0, bx, y1, 16, fill=T.BANNER_ACC, outline="")
+            self.tag_lower(r, t)
+            self._btn = (x, y0, bx, y1)
+            x = bx + 10
+        else:
+            self._btn = None
+        chips = []
+        if P:
+            chips.append(("●", "Alle zu Hause" if home == len(P) else f"{home} von {len(P)} zu Hause" if home
+                          else "Niemand zu Hause", OK if home else T.BANNER_MUT))
+        E = st.get("energy")
+        if E:
+            chips.append(("⚡", f"{fnum(E.get('power'))} W", T.BANNER_FG))
+        Wt = st.get("weather")
+        if Wt and Wt.get("current"):
+            chips.append(("☁", f"{round(Wt['current']['temp'])}° {Wt.get('text', '')}", T.BANNER_FG))
+        for ic, txt, col in chips:
+            a = self.create_text(x + 14, (y0 + y1) / 2, text=ic, anchor="w", fill=col, font=("Segoe UI Symbol", 9))
+            t = self.create_text(x + 30, (y0 + y1) / 2, text=txt, anchor="w", fill=T.BANNER_FG, font=("Segoe UI", 9))
+            bx = (self.bbox(t) or (0, 0, x + 100, 0))[2] + 14
+            if bx > W - 20:
+                self.delete(a, t)
+                break
+            r = rrect(self, x, y0 + 2, bx, y1 - 2, 15, fill=T.BANNER_CHIP, outline="")
+            self.tag_lower(r, a)
+            x = bx + 8
+        # Avatare rechts
+        ax = W - 40
+        for p in reversed(P[:4]):
+            self.create_oval(ax - 19, 28 - 19 + 4, ax + 19, 28 + 19 + 4, fill=T.BANNER_CHIP, outline=T.BANNER_MUT, width=1)
+            self.create_text(ax, 32, text=(p.get("name") or "?")[:1].upper(), fill=T.BANNER_FG,
+                             font=("Segoe UI Semibold", 12))
+            if p.get("home"):
+                self.create_oval(ax + 9, 40, ax + 19, 50, fill=OK, outline=T.BANNER_BG, width=2)
+            ax -= 30
+
+
+def _mix(a, b, t):
+    a, b = a.lstrip("#"), b.lstrip("#")
+    return "#" + "".join(f"{round(int(a[i:i + 2], 16) * (1 - t) + int(b[i:i + 2], 16) * t):02x}" for i in (0, 2, 4))
+
 class Dashboard(ttk.Frame):
     SECTIONS = ("Wetter", "Personen", "Termine", "Szenen", "Kameras", "3D-Druck", "Smart Home", "Geräte", "Erweiterungen",
                 "Netzwerk")
@@ -955,6 +1087,7 @@ class Dashboard(ttk.Frame):
         self.inner.bind("<Configure>", lambda e: self.canvas.configure(scrollregion=self.canvas.bbox("all")))
         self.canvas.bind("<Configure>", self._on_resize)
         self.canvas.bind_all("<MouseWheel>", self._wheel)
+        self.banner = Banner(self.inner, self)
         self.empty = tk.Label(self.inner, bg=BG, fg=MUTED, font=("Segoe UI", 11), justify="left",
                               text="Willkommen 👋  Sobald die FRITZ!Box verbunden ist, erscheinen hier deine Geräte.\n"
                                    "Über „+ Kamera“ und „+ 3D-Drucker“ kommt der Rest dazu.")
@@ -1104,13 +1237,16 @@ class Dashboard(ttk.Frame):
         for h in self.headers.values():
             h.grid_forget()
         self.empty.grid_forget()
-        row = 0
+        self.banner.configure(width=cols * (TW + GAP) - GAP)
+        self.banner.grid(row=0, column=0, columnspan=cols, sticky="w", padx=GAP // 2, pady=(2, 6))
+        self.after_idle(self.banner.draw)
+        row = 1
         any_tile = False
         for name, keys in groups:
             if not keys:
                 continue
             any_tile = True
-            self._header(name).grid(row=row, column=0, columnspan=cols, sticky="w", padx=6, pady=(14 if row else 2, 4))
+            self._header(name).grid(row=row, column=0, columnspan=cols, sticky="w", padx=6, pady=(14, 4))
             row += 1
             occ, maxr = set(), 0
             for k in keys:
@@ -1129,7 +1265,14 @@ class Dashboard(ttk.Frame):
                     r += 1
             row += maxr
         if not any_tile:
-            self.empty.grid(row=0, column=0, padx=10, pady=30, sticky="w")
+            self.empty.grid(row=1, column=0, padx=10, pady=30, sticky="w")
+
+    def scroll_to(self, name):
+        h = self.headers.get(name)
+        if h is not None and h.winfo_ismapped():
+            self.update_idletasks()
+            total = max(1, self.inner.winfo_height())
+            self.canvas.yview_moveto(max(0, h.winfo_y() - 8) / total)
 
     def on_action(self, key, action, model):
         self.app.tile_action(key, action, model)

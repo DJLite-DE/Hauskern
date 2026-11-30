@@ -64,14 +64,12 @@ def _media_keys():
     return KEYS
 
 APP = "Hauskern"
-VERSION = "8.13.1"
+VERSION = "8.16.0"
 OLD_APPS = ("Heimora", "Heimzentrale", "FritzMonitor")  # frühere Namen – Einstellungen werden übernommen
 HERE = os.path.dirname(os.path.abspath(__file__))
 
-BG, CARD, CARD2 = "#111318", "#1b1e25", "#272b34"
-FG, MUTED = "#eceef2", "#8e96a3"
-ACCENT, OK, BAD, WARN = "#4f8ff7", "#3ecf8e", "#f2626b", "#e0a33a"
-DOWN_C, UP_C = "#4f8ff7", "#f0883e"
+import theme  # noqa: E402 – Look (Farben) der Windows-Oberfläche
+from theme import ACCENT, BAD, BG, CARD, CARD2, DOWN_C, FG, MUTED, OK, UP_C, WARN  # noqa: E402
 
 
 # --------------------------------------------------------------------------- #
@@ -144,7 +142,7 @@ NAV = [("home", "⌂", "Zuhause"), ("energy", "⚡", "Energie"), ("history", "�
        ("overview", "◎", "Netzwerk"), ("hosts", "▤", "Geräte"), ("wlan", "≋", "WLAN"),
        ("smart", "◈", "Smart-Home-Liste"), ("ping", "◌", "Ping-Monitor"),
        ("discover", "⌕", "Gerätesuche"), ("diagnose", "✓", "Diagnose")]
-SIDE = "#0d0f13"
+SIDE = theme.SIDE
 
 NOTIFY_KINDS = {"printer": "3D-Drucker", "internet": "Internet", "ping": "Ping-Ziele", "smart": "Smart Home",
                 "presence": "Anwesenheit", "newdevice": "Neue Geräte im Netzwerk", "power": "Stromkosten",
@@ -154,6 +152,115 @@ NOTIFY_KINDS = {"printer": "3D-Drucker", "internet": "Internet", "ping": "Ping-Z
                 "alarm": "Alarm-Melder (Wasser, Rauch)", "contact": "Türen & Fenster"}
 NOTIFY_DEFAULT_OFF = {"presence"}
 
+
+
+def _mix(a, b, t):
+    """Farbe a → b mischen (t = 0…1) – Tk kennt keine Transparenz."""
+    a, b = a.lstrip("#"), b.lstrip("#")
+    return "#" + "".join(f"{round(int(a[i:i + 2], 16) * (1 - t) + int(b[i:i + 2], 16) * t):02x}" for i in (0, 2, 4))
+
+
+class _Anchor:
+    def __init__(self, w, x, y):
+        self.w, self.x, self.y = w, x, y
+
+    def winfo_rootx(self):
+        return self.w.winfo_rootx() + self.x
+
+    def winfo_rooty(self):
+        return self.w.winfo_rooty() + self.y
+
+    def winfo_width(self):
+        return 20
+
+
+class SideNav(tk.Canvas):
+    """Schwebende Seitenleiste (ab 8.16): abgerundete Pille mit Symbolen, die aktive Seite leuchtet."""
+    W = 226
+
+    def __init__(self, master, app):
+        super().__init__(master, bg=BG, highlightthickness=0, width=self.W, cursor="hand2")
+        self.app, self.active, self.hover, self.note, self.hits = app, "home", None, "", []
+        try:
+            self._logo = tk.PhotoImage(file=os.path.join(HERE, "assets", "logo-40.png"))
+        except (tk.TclError, OSError):
+            self._logo = None
+        self.bind("<Configure>", lambda e: self.draw())
+        self.bind("<Motion>", self._motion)
+        self.bind("<Leave>", lambda e: self._set_hover(None))
+        self.bind("<Button-1>", self._click)
+
+    def set_active(self, key):
+        self.active = key
+        self.draw()
+
+    def set_note(self, text):
+        self.note = text
+        self.draw()
+
+    def _set_hover(self, key):
+        if key != self.hover:
+            self.hover = key
+            self.draw()
+
+    def _motion(self, e):
+        self._set_hover(next((k for y0, y1, k in self.hits if y0 <= e.y <= y1 and 16 <= e.x <= self.W - 10), None))
+
+    def _click(self, e):
+        k = next((k for y0, y1, k in self.hits if y0 <= e.y <= y1), None)
+        if k == "__more":
+            y0 = next(y for y, _, kk in self.hits if kk == "__more")
+            self.app._more_menu(_Anchor(self, self.W - 30, y0))
+        elif k == "__settings":
+            self.app.open_settings()
+        elif k:
+            self.app.show_page(k)
+
+    def _row(self, y, h, key, icon, label):
+        W, act = self.W, key == self.active
+        if act:
+            from dashboard import rrect as _rr
+            _rr(self, 22, y - 3, W - 14, y + h + 3, (h + 6) // 2, fill=_mix(theme.NAV_ACT, theme.NAV_BG, .72), outline="")
+            _rr(self, 24, y, W - 16, y + h, h // 2, fill=theme.NAV_ACT, outline="")
+        elif key == self.hover:
+            from dashboard import rrect as _rr
+            _rr(self, 24, y, W - 16, y + h, h // 2, fill=theme.NAV_HOVER, outline="")
+        fg = theme.NAV_ACT_FG if act else theme.NAV_FG
+        self.create_text(46, y + h / 2, text=icon, fill=fg, font=("Segoe UI Symbol", 12))
+        self.create_text(68, y + h / 2, text=label, anchor="w", fill=fg,
+                         font=("Segoe UI Semibold", 10) if act else ("Segoe UI", 10))
+        self.hits.append((y, y + h, key))
+
+    def draw(self):
+        from dashboard import rrect as _rr
+        self.delete("all")
+        self.hits = []
+        W, H = self.W, max(self.winfo_height(), 400)
+        _rr(self, 14, 14, W - 4, H - 10, 30, fill=_mix(theme.NAV_BG, BG, .55), outline="")  # weicher Schatten
+        _rr(self, 12, 10, W - 6, H - 14, 30, fill=theme.NAV_BG, outline="")
+        if self._logo:
+            self.create_image(46, 48, image=self._logo)
+        t = self.create_text(74, 40, text="Haus", anchor="w", fill=theme.NAV_LOGO, font=("Segoe UI Semibold", 13))
+        x2 = (self.bbox(t) or (0, 0, 116, 0))[2]
+        self.create_text(x2, 40, text="kern", anchor="w", fill=theme.NAV_LOGO, font=("Segoe UI", 13))
+        self.create_text(74, 58, text="Dein Zuhause, lokal", anchor="w", fill=theme.NAV_FG, font=("Segoe UI", 8))
+        items = [n for n in NAV if n[0]]
+        heads = len(NAV) - len(items)
+        bottom = 2 * 38 + (34 if self.note else 0) + 26
+        h = int(max(26, min(34, (H - 92 - bottom - heads * 26) / len(items) - 3)))
+        y = 88
+        for key, icon, label in NAV:
+            if key is None:
+                self.create_text(30, y + 14, text=label, anchor="w", fill=theme.NAV_HEAD, font=("Segoe UI Semibold", 8))
+                y += 26
+                continue
+            self._row(y, h, key, icon, label)
+            y += h + 3
+        yb = H - 14 - 14 - 2 * (h + 3)
+        if self.note:
+            self.create_text(30, yb - 18, text=self.note, anchor="w", fill=theme.WARN, font=("Segoe UI", 8))
+        self._row(yb, h, "__more", "⋯", "Mehr")
+        self._row(yb + h + 3, h, "__settings", "⚙", "Einstellungen")
 
 def load_cfg():
     cfg = dict(DEFAULT_CFG)
@@ -525,15 +632,15 @@ class DetailWindow(tk.Toplevel):
         c.create_text(20, 52, text=f"{d['kind']} · {d['product']} · AIN {d['ain']}", anchor="w", fill=MUTED,
                       font=("Segoe UI", 9))
         if d["power_w"] is not None:
-            big, unit, col = f"{fnum(d['power_w'])} W", "Leistung", "#f6c15a"
+            big, unit, col = f"{fnum(d['power_w'])} W", "Leistung", theme.AMBER
             extra = f"Gesamtverbrauch {fnum(d['energy_kwh'] or 0, 2)} kWh"
         elif d["hkr"]:
             ist = d["hkr"]["ist"]
-            big, unit, col = (f"{fnum(ist)} °C" if isinstance(ist, float) else "–"), "Raumtemperatur", "#ff7849"
+            big, unit, col = (f"{fnum(ist)} °C" if isinstance(ist, float) else "–"), "Raumtemperatur", theme.HEAT
             soll = d["hkr"]["soll"]
             extra = f"Soll {fnum(soll) + ' °C' if isinstance(soll, float) else soll}"
         else:
-            big, unit, col = (f"{fnum(d['temp'])} °C" if d["temp"] is not None else "–"), "Temperatur", "#5ab0ff"
+            big, unit, col = (f"{fnum(d['temp'])} °C" if d["temp"] is not None else "–"), "Temperatur", theme.COOL
             extra = ""
         c.create_text(w - 20, 30, text=big, anchor="e", fill=col, font=("Segoe UI Semibold", 22))
         c.create_text(w - 20, 58, text=f"{unit}  {extra}", anchor="e", fill=MUTED, font=("Segoe UI", 9))
@@ -557,7 +664,7 @@ class App(tk.Tk):
     def __init__(self):
         super().__init__()
         self.title(f"{APP} · {edition.LABEL}" if edition.LABEL else APP)
-        self.geometry("1180x740")
+        self.geometry(os.environ.get("HK_SHOT_GEOM") or "1180x740")
         self.minsize(900, 560)
         self.configure(bg=BG)
         self._style()
@@ -797,16 +904,16 @@ class App(tk.Tk):
         s.layout("Hidden.TNotebook.Tab", [])
         s.configure("Hidden.TNotebook", background=BG, borderwidth=0, tabmargins=0)
         s.configure("TNotebook.Tab", background=CARD, foreground=MUTED, padding=(16, 7), borderwidth=0)
-        s.map("TNotebook.Tab", background=[("selected", ACCENT)], foreground=[("selected", "#ffffff")])
+        s.map("TNotebook.Tab", background=[("selected", ACCENT)], foreground=[("selected", theme.ON_FG)])
         s.configure("Treeview", background=CARD, fieldbackground=CARD, foreground=FG, rowheight=30, borderwidth=0)
         s.configure("Treeview.Heading", background=CARD2, foreground=FG, relief="flat", padding=(6, 5),
                     font=("Segoe UI Semibold", 9))
-        s.map("Treeview.Heading", background=[("active", "#343944")])
-        s.map("Treeview", background=[("selected", "#2f5fae")], foreground=[("selected", "#ffffff")])
+        s.map("Treeview.Heading", background=[("active", theme.BTN_ACTIVE)])
+        s.map("Treeview", background=[("selected", theme.SEL)], foreground=[("selected", FG)])
         s.configure("TButton", background=CARD2, foreground=FG, borderwidth=0, padding=(14, 7), focuscolor=CARD2)
-        s.map("TButton", background=[("active", "#343944"), ("disabled", CARD)], foreground=[("disabled", MUTED)])
-        s.configure("Accent.TButton", background=ACCENT, foreground="#ffffff")
-        s.map("Accent.TButton", background=[("active", "#6aa2fa")])
+        s.map("TButton", background=[("active", theme.BTN_ACTIVE), ("disabled", CARD)], foreground=[("disabled", MUTED)])
+        s.configure("Accent.TButton", background=ACCENT, foreground=theme.ON_FG)
+        s.map("Accent.TButton", background=[("active", theme.ACCENT_ACTIVE)])
         s.configure("TEntry", fieldbackground=CARD2, foreground=FG, insertcolor=FG, padding=5)
         s.configure("TCheckbutton", background=BG, foreground=FG)
         s.map("TCheckbutton", background=[("active", BG)])
@@ -814,48 +921,9 @@ class App(tk.Tk):
 
     # ---------------- Aufbau ----------------
     def _build(self):
-        side = tk.Frame(self, bg=SIDE, width=214)
-        side.pack(side="left", fill="y")
-        side.pack_propagate(False)
-        logo = tk.Canvas(side, bg=SIDE, highlightthickness=0, height=64)
-        logo.pack(fill="x")
-        try:
-            self._logo_img = tk.PhotoImage(file=os.path.join(HERE, "assets", "logo-40.png"))
-            logo.create_image(34, 32, image=self._logo_img)
-        except (tk.TclError, OSError):
-            from dashboard import rrect as _rr
-            _rr(logo, 14, 12, 54, 52, 11, fill=ACCENT, outline="")
-            logo.create_polygon(34, 19, 47, 31, 44, 31, 44, 45, 24, 45, 24, 31, 21, 31, fill="#ffffff", outline="")
-        t1 = logo.create_text(62, 25, text="Haus", anchor="w", fill=FG, font=("Segoe UI Semibold", 13))
-        x2 = (logo.bbox(t1) or (0, 0, 106, 0))[2]
-        logo.create_text(x2, 25, text="kern", anchor="w", fill=FG, font=("Segoe UI", 13))
-        logo.create_text(62, 44, text="Dein Zuhause, lokal", anchor="w", fill=MUTED, font=("Segoe UI", 8))
+        self.side = SideNav(self, self)
+        self.side.pack(side="left", fill="y")
         self.nav = {}
-        for key, icon, label in NAV:
-            if key is None:
-                tk.Label(side, text=label, bg=SIDE, fg="#5d636e", font=("Segoe UI Semibold", 8), anchor="w",
-                         padx=20).pack(fill="x", pady=(14, 2))
-                continue
-            lbl = tk.Label(side, text=f"{icon}   {label}", bg=SIDE, fg=MUTED, font=("Segoe UI", 11), anchor="w",
-                           padx=18, pady=7, cursor="hand2")
-            lbl.pack(fill="x", padx=8, pady=1)
-            lbl.bind("<Button-1>", lambda e, k=key: self.show_page(k))
-            lbl.bind("<Enter>", lambda e, w=lbl, k=key: w.configure(bg="#181b22") if k != self.page else None)
-            lbl.bind("<Leave>", lambda e, w=lbl, k=key: w.configure(bg=SIDE) if k != self.page else None)
-            self.nav[key] = lbl
-        st = tk.Label(side, text="⚙   Einstellungen", bg=SIDE, fg=MUTED, font=("Segoe UI", 11), anchor="w",
-                      padx=18, pady=7, cursor="hand2")
-        st.pack(side="bottom", fill="x", padx=8, pady=(2, 12))
-        st.bind("<Button-1>", lambda e: self.open_settings())
-        mo = tk.Label(side, text="⋯   Mehr", bg=SIDE, fg=MUTED, font=("Segoe UI", 11), anchor="w",
-                      padx=18, pady=7, cursor="hand2")
-        mo.pack(side="bottom", fill="x", padx=8)
-        mo.bind("<Button-1>", lambda e: self._more_menu(mo))
-        mo.bind("<Enter>", lambda e: mo.configure(bg="#181b22"))
-        mo.bind("<Leave>", lambda e: mo.configure(bg=SIDE))
-        self.l_sat = tk.Label(side, text="", bg=SIDE, fg="#e0a33a", font=("Segoe UI", 8), anchor="w", padx=20,
-                              justify="left")
-        self.l_sat.pack(side="bottom", fill="x")
         self.page = "home"
 
         main = ttk.Frame(self)
@@ -1188,7 +1256,7 @@ class App(tk.Tk):
         for i, (day, v) in enumerate(data):
             x = 10 + i * bw
             bh = (h - pad_b - pad_t) * v / mx
-            col = "#f6c15a" if day == dt.date.today() else "#4f8ff7"
+            col = theme.AMBER if day == dt.date.today() else ACCENT
             if v > 0:
                 c.create_rectangle(x + 2, h - pad_b - bh, x + bw - 2, h - pad_b, fill=col, outline="")
             if i % 5 == 0 or i == len(data) - 1:
@@ -1214,7 +1282,7 @@ class App(tk.Tk):
             x = 10 + i * bw
             bh = (h - pad_b - pad_t) * v / mx
             if v > 0:
-                c.create_rectangle(x + 4, h - pad_b - bh, x + bw - 4, h - pad_b, fill="#f6c15a" if k == cur else "#4f8ff7",
+                c.create_rectangle(x + 4, h - pad_b - bh, x + bw - 4, h - pad_b, fill=theme.AMBER if k == cur else ACCENT,
                                    outline="")
                 c.create_text(x + bw / 2, h - pad_b - bh - 8, text=fnum(v, 0) + " €", fill=MUTED, font=("Segoe UI", 8))
             c.create_text(x + bw / 2, h - 8, text=P.month_name(k, True) + ("" if k[5:] != "01" else " " + k[2:4]),
@@ -1567,9 +1635,7 @@ h1{{font-size:34px;margin:0 0 6px}}p{{font-size:18px;margin:4px 0;color:#444}}
         cur = str(self.nb.select())
         key = next((k for k, f in self._page_frames().items() if str(f) == cur), "home")
         self.page = key
-        for k, w in self.nav.items():
-            w.configure(bg="#1d3253" if k == key else SIDE, fg="#ffffff" if k == key else MUTED,
-                        font=("Segoe UI Semibold", 11) if k == key else ("Segoe UI", 11))
+        self.side.set_active(key)
         self.l_page.configure(text=self.PAGE_TITLES.get(key, ""))
         if key == "logbook":
             self.tab_logbook.refresh()
@@ -2120,6 +2186,8 @@ h1{{font-size:34px;margin:0 0 6px}}p{{font-size:18px;margin:4px 0;color:#444}}
     def restart(self):
         import subprocess
         args = [sys.executable, os.path.join(HERE, "Hauskern.pyw"), "--after-update"]
+        if "--demo" in sys.argv:
+            args.append("--demo")
         if self.state() == "withdrawn":
             args.append("--tray")
         try:
@@ -2127,6 +2195,21 @@ h1{{font-size:34px;margin:0 0 6px}}p{{font-size:18px;margin:4px 0;color:#444}}
         except OSError as e:
             messagebox.showwarning(APP, f"Bitte Hauskern selbst neu starten ({e}).")
         self.after(300, self._quit)
+
+    def look_dialog(self):
+        """⋯ Mehr → 🎨 Aussehen: einen der vier Looks wählen (am Handy wählt jeder für sich unter ⚙ → Aussehen)."""
+        from pages import LookDialog
+        d = LookDialog(self, self.cfg.get("look_pc") or theme.DEFAULT)
+        self.wait_window(d)
+        if not d.result or d.result == theme.NAME:
+            return
+        self.cfg["look_pc"] = d.result
+        self.save()
+        self.log("App", APP, f"Aussehen: {theme.label(d.result)}")
+        if messagebox.askyesno(APP, f"„{theme.label(d.result)}“ ist gespeichert ✅\n\n"
+                                    "Damit alle Fenster die neuen Farben bekommen, startet Hauskern kurz neu. Jetzt?",
+                               parent=self):
+            self.restart()
 
     def update_dialog(self):
         from pages import UpdateDialog
@@ -2709,7 +2792,7 @@ h1{{font-size:34px;margin:0 0 6px}}p{{font-size:18px;margin:4px 0;color:#444}}
             self._last_prune = getattr(self, "_last_prune", time.time())
         except Exception:
             log.exception("Minuten-Takt")
-        for fn in (self._backup_tick, self._health_tick, self._pi_pull_tick, self._clips_tick):
+        for fn in (self._backup_tick, self._health_tick, self._pi_pull_tick, self._clips_tick, self._nas_tick):
             try:
                 fn()
             except Exception:
@@ -3154,9 +3237,9 @@ h1{{font-size:34px;margin:0 0 6px}}p{{font-size:18px;margin:4px 0;color:#444}}
 
     def _update_sat_label(self):
         if self.cfg.get("satellite"):
-            self.l_sat.configure(text=f"Automationen laufen auf dem\nRaspberry Pi ({self.cfg.get('pi_host') or '?'})")
+            self.side.set_note(f"Automationen laufen auf dem\nHeimserver ({self.cfg.get('pi_host') or '?'})")
         else:
-            self.l_sat.configure(text="")
+            self.side.set_note("")
 
     def pi_dialog(self):
         d = PiDialog(self, self)
@@ -3243,11 +3326,18 @@ h1{{font-size:34px;margin:0 0 6px}}p{{font-size:18px;margin:4px 0;color:#444}}
             for k in ("web_pin", "web_sessions", "web_port"):  # Zugang des Heimservers bleibt, wie er ist
                 if k in self.cfg:
                     new[k] = self.cfg[k]
+            new.pop("nas", None)  # NAS gehört zu den Platten DIESES Rechners – nie vom PC überschreiben
+            if self.cfg.get("nas"):
+                new["nas"] = self.cfg["nas"]
             if not incoming.get("web_users") and self.cfg.get("web_users"):
                 new["web_users"] = self.cfg["web_users"]  # PC ohne Nutzerliste (ältere Version) → Pi behält seine
             else:
                 import totp
                 new["web_users"] = totp.merge(new.get("web_users"), self.cfg.get("web_users"))  # 2FA vom Handy bleibt
+                looks_here = {u.get("id"): u.get("look") for u in self.cfg.get("web_users") or [] if u.get("look")}
+                for u in new["web_users"]:  # Aussehen wird am Handy gewählt – der PC überschreibt es nicht
+                    if u.get("id") in looks_here:
+                        u["look"] = looks_here[u["id"]]
             import users as _u
             _u.migrate(new)
             new["web_enabled"] = True
@@ -3293,15 +3383,15 @@ h1{{font-size:34px;margin:0 0 6px}}p{{font-size:18px;margin:4px 0;color:#444}}
             ("🔋   Batterien", "battery_dialog"), ("🔥   Heizungs-Check", "heating_dialog"), None,
             ("🛒   Einkaufsliste & Aufgaben", "lists_dialog"), ("🧠   Kamera-Erkennung", "vision_dialog"), ("📞   Anrufliste", "calls_dialog"), ("🧩   Erweiterungen", "plugins_dialog"), ("📱   Aufs Handy", "phone_dialog"), ("🗣   Siri-Kurzbefehle", "siri_dialog"),
             ("🎙   Alexa & Google", "voice_dialog"), ("✉   Push-Nachrichten", "push_dialog"), None,
-            ("💾   Sicherung", "backup_dialog"), ("⬆   Updates", "update_dialog"), ("⇄   Heimserver (Pi/Mini-PC)", "pi_dialog"),
-            ("✨   Einrichtung", "wizard"), ("📰   Was ist neu?", "whats_new"), None, ("🐞   Problem melden", "bug_dialog"),
+            ("💽   Speicher & NAS", "nas_open"), ("💾   Sicherung", "backup_dialog"), ("⬆   Updates", "update_dialog"), ("⇄   Heimserver (Pi/Mini-PC)", "pi_dialog"),
+            ("🎨   Aussehen", "look_dialog"), ("✨   Einrichtung", "wizard"), ("📰   Was ist neu?", "whats_new"), None, ("🐞   Problem melden", "bug_dialog"),
             ("📜   Lizenz & Rechtliches", "legal_dialog")] + ([("❤   Hauskern unterstützen", "donate")]
                                                             if not edition.is_family() and edition.DONATE_URL else []) + ([
             ("📨   Meldungen empfangen (für Pascal)", "bug_receive_dialog")] if edition.is_family() else [])
 
     def _more_menu(self, anchor):
         """Alle Extras in einem Menü – hält die Seitenleiste auch auf kleinen Bildschirmen übersichtlich."""
-        m = tk.Menu(self, tearoff=0, bg=CARD, fg=FG, activebackground=ACCENT, activeforeground="#ffffff",
+        m = tk.Menu(self, tearoff=0, bg=CARD, fg=FG, activebackground=ACCENT, activeforeground=theme.ON_FG,
                     font=("Segoe UI", 10), bd=0, relief="flat")
         for it in self.MORE:
             if it is None:
@@ -4038,7 +4128,7 @@ h1{{font-size:34px;margin:0 0 6px}}p{{font-size:18px;margin:4px 0;color:#444}}
         seen = self.cfg.get("seen_version")
         if seen == VERSION:
             return
-        show = not HEADLESS and self.cfg.get("wizard_done") and self.state() != "withdrawn"
+        show = not HEADLESS and self.cfg.get("wizard_done") and self.state() != "withdrawn" and not self.cfg.get("demo")
         self.cfg["seen_version"] = VERSION
         self.save()
         if show:
@@ -4932,6 +5022,156 @@ h1{{font-size:34px;margin:0 0 6px}}p{{font-size:18px;margin:4px 0;color:#444}}
                 "problems": [{"level": lv, "title": t, "text": x} for _, lv, t, x in health.problems(h)],
                 "backup_last": b.get("last"), "backup_ok": b.get("last_ok", True)}
 
+    # ---------------- Speicher & NAS ----------------
+    @property
+    def nas(self):
+        if getattr(self, "_nas", None) is None:
+            import nas as _nas
+
+            app = self
+
+            class Host:  # was nas.Nas von Hauskern braucht – thread-sicher
+                @property
+                def cfg(self):
+                    return app.cfg
+                data_dir = _data_dir()
+
+                def save(self):
+                    app.results.put(("nas_save", None))
+
+                def log(self, kind, name, text):
+                    app.log(kind, name, text)
+
+                def notify(self, kind, title, text, warn=False):
+                    app.results.put(("nas_notify", (kind, title, text, warn)))
+
+                def protect(self, pw):
+                    return protect(pw)
+
+                def unprotect(self, s):
+                    return unprotect(s)
+            self._nas = _nas.Nas(Host())
+        return self._nas
+
+    def _on_nas_save(self, _):
+        self.save()
+
+    def _on_nas_notify(self, p):
+        kind, title, text, warn = p
+        self.notify(kind, title, text, warn=warn)
+
+    def _nas_tick(self):
+        """Jede Minute: nächtliche Sicherung; alle 30 Min. die Platten neu ansehen (Gesundheit → Push)."""
+        n = self.nas
+        n.tick()
+        if time.time() - getattr(self, "_nas_scan_t", 0) < 1800 or n.scanning:
+            return
+        self._nas_scan_t = time.time()
+
+        def work():
+            try:
+                n.rescan(force=True)
+            except Exception:  # noqa: BLE001
+                log.exception("Platten einlesen")
+                return
+            self.results.put(("nas_disks", None))
+        threading.Thread(target=work, daemon=True, name="Platten").start()
+
+    def _on_nas_disks(self, _):
+        import disks
+        now = time.time()
+        for key, level, title, text in disks.problems(self.nas.disks):
+            last = self._health_sent.get(key, 0)
+            if now - last >= (24 * 3600 if level == "bad" else 7 * 86400):
+                self._health_sent[key] = now
+                self.notify("health", title, text, warn=level == "bad")
+                self.log("App", "Platten", f"{title} – {text}")
+
+    def web_nas_state(self, user, can_edit):
+        n = self.nas
+        if not n.disks_t and not n.scanning:
+            try:
+                n.rescan(force=True)
+            except Exception:  # noqa: BLE001
+                log.exception("Platten einlesen")
+        return n.state(can_edit)
+
+    def web_nas_action(self, user, op, b):
+        n = self.nas
+        who = (user or {}).get("name", "")
+        try:
+            if op == "rescan":
+                threading.Thread(target=lambda: n.rescan(force=True), daemon=True).start()
+                time.sleep(0.3)
+                ok, msg = True, "Suche Platten …"
+            elif op == "smart":
+                ok, msg = n.refresh_smart()
+            elif op == "assign":
+                ok, msg = n.assign(str(b.get("uuid", "")), str(b.get("role", "")))
+            elif op == "unassign":
+                ok, msg = n.unassign(str(b.get("role", "")))
+            elif op == "prepare":
+                ok, msg = n.prepare(str(b.get("dev", "")), str(b.get("confirm", "")))
+            elif op == "folder":
+                ok, msg = n.set_folder(str(b.get("id", "")), b.get("values") or {})
+            elif op == "add_folder":
+                ok, msg = n.add_folder(str(b.get("name", "")))
+            elif op == "remove_folder":
+                ok, msg = n.remove_folder(str(b.get("id", "")))
+            elif op == "login":
+                ok, msg = n.set_login(str(b.get("user", "")), str(b.get("pw", "")))
+            elif op == "sleep":
+                ok, msg = n.set_sleep(b.get("minutes"))
+            elif op == "mirror_cfg":
+                ok, msg = n.set_mirror(b.get("values") or {})
+            elif op == "mirror_now":
+                ok, msg = n.mirror_now(force=bool(b.get("force")))
+            elif op == "mirror_stop":
+                ok, msg = n.mirror_stop()
+            else:
+                ok, msg = False, "Unbekannte Aktion"
+        except Exception as e:  # noqa: BLE001
+            log.exception("NAS-Aktion %s", op)
+            ok, msg = False, f"Da ist etwas schiefgegangen: {e}"
+        if ok and op not in ("rescan", "smart", "mirror_stop"):
+            self.log("App", "NAS", f"{op} ({who})")
+        return {"ok": ok, "msg": msg, "state": n.state(True)}
+
+    def nas_pc_login(self, k, ip):
+        """Einmal-Link aus dem PC-Fenster: nur von diesem PC selbst, 2 Minuten gültig, einmal benutzbar."""
+        import secrets
+        import webui
+        toks = getattr(self, "_nas_links", {})
+        exp = toks.pop(k, 0)
+        if not exp or exp < time.time() or not (ip.startswith("127.") or ip in ("::1", "::ffff:127.0.0.1")):
+            return None
+        user = next((u for u in self.cfg.get("web_users") or [] if u.get("admin")), None)
+        if not user:
+            return None
+        tok = secrets.token_urlsafe(32)
+        self.add_session(webui._tok_hash(tok), user)
+        return tok
+
+    def nas_open(self):
+        """⋯ Mehr → Speicher & NAS: öffnet die Seite im Browser, gleich angemeldet."""
+        import secrets
+        if not self.cfg.get("web_users"):
+            messagebox.showinfo(APP, "Die Seite „Speicher & NAS“ gehört zur Handy-Oberfläche.\n\n"
+                                     "Richte zuerst unter ⋯ Mehr → „Aufs Handy“ eine PIN ein – dann geht es hier weiter.")
+            return
+        if not self.web:
+            if not messagebox.askyesno(APP, "Dafür muss die Handy-Oberfläche an sein. Jetzt einschalten?"):
+                return
+            self.enable_web()
+            if not self.web:
+                return
+        k = secrets.token_urlsafe(24)
+        links = getattr(self, "_nas_links", {})
+        links = {a: b for a, b in links.items() if b > time.time()}
+        links[k] = time.time() + 120
+        self._nas_links = links
+        webbrowser.open(f"http://127.0.0.1:{self.cfg.get('web_port', 8770)}/nas?k={k}&look={theme.NAME}")
+
     def web_log(self, user, since=0, kind="", q="", limit=200):
         import users as U
         allowed = {k for k, a in LOG_AREA.items() if U.can(user, a, 1)}
@@ -5211,6 +5451,7 @@ h1{{font-size:34px;margin:0 0 6px}}p{{font-size:18px;margin:4px 0;color:#444}}
               "energy": None, "net": {}, "weather": self.weather_view(),
               "guest": self.web_guest(),
               "health": self.web_health(),
+              "nas": self.nas.summary(),
               "devices": [{k: v for k, v in d.items() if k in ("key", "name", "category", "online", "sub", "children",
                                                                 "radio")} for d in self.device_states()],
               "wol": [{"key": "wol:" + w["mac"].upper(), "name": w["name"],
@@ -5282,7 +5523,8 @@ h1{{font-size:34px;margin:0 0 6px}}p{{font-size:18px;margin:4px 0;color:#444}}
                     "media": d.get("media")})
             elif typ == "energy":
                 st["energy"] = {"power": m["power"], "count": m["count"], "month_eur": m.get("month_eur"),
-                                "prog_eur": m.get("prog_eur"), "over_budget": m.get("over_budget")}
+                                "prog_eur": m.get("prog_eur"), "over_budget": m.get("over_budget"),
+                                "hist": [round(v, 1) for v in list(self.dash.total_hist)[-9:]]}
             elif typ == "internet":
                 st["net"].update(online=bool(m.get("online")), down=m.get("down"), up=m.get("up"))
             elif typ == "hosts":
@@ -6481,8 +6723,8 @@ h1{{font-size:34px;margin:0 0 6px}}p{{font-size:18px;margin:4px 0;color:#444}}
             cx = x0 + colw / 2
             centers.append(cx)
             is_box = gname not in ("Nicht zugeordnet",)
-            _rr(c, x0 + 6, top, x0 + colw - 6, top + cardh, 14, fill="#1b2c47" if i == 0 and is_box else CARD,
-                outline="#2f4f80" if is_box else CARD2)
+            _rr(c, x0 + 6, top, x0 + colw - 6, top + cardh, 14, fill=theme.CARD_ON if i == 0 and is_box else CARD,
+                outline=theme.EDGE_ON if is_box else CARD2)
             draw_icon(c, "Router" if is_box else "Geräte", x0 + 14, top + 15, OK if is_box else MUTED)
             c.create_text(x0 + 66, top + 26, text=self._short(gname) if is_box else gname, anchor="w", fill=FG,
                           font=("Segoe UI Semibold", 12))
@@ -7376,6 +7618,10 @@ def main():
         return
     if "--after-update" in sys.argv:
         time.sleep(2.5)  # der alte Prozess gibt noch Port & Fenster frei
+    import demo
+    if demo.ACTIVE:  # Beispiel-Haus: eigener Datenordner, nichts verbindet sich mit echten Geräten
+        demo.prepare(hash_pin, protect_plain)
+        demo.install(globals())
     applog.setup(_data_dir(), VERSION)
     try:  # bereitgelegte Sicherung einspielen – bevor Einstellungen und Datenbank geöffnet werden
         import backup

@@ -16,6 +16,8 @@ ohne Cloud, ohne Konto, ohne Abo. Am meisten kann Hauskern mit einer FRITZ!Box, 
 - **Kameras:** ONVIF-Kameras (z. B. Tapo), Bewegungserkennung, optionale KI-Erkennung (Person, Tier, Fahrzeug)
 - **Automationen:** eigene Regeln mit Bedingungen, Anwesenheit über das Heim-WLAN, Urlaubsmodus, „Waschmaschine fertig“
 - **Alltag:** Kalender, Wetter & DWD-Unwetterwarnungen, Einkaufsliste, Wand-Display, Anrufliste, Energie-Übersicht
+- **Aussehen:** fünf Looks zur Wahl (Salbei & Pfirsich als Standard, Glas & Licht, Klar & ruhig, Bento bunt, Cockpit) – am Handy für jeden Nutzer einzeln, am PC unter ⋯ Mehr
+- **Ausprobieren ohne Geräte:** `Hauskern.pyw --demo` startet ein Beispiel-Haus
 - **Handy:** Weboberfläche fürs Handy (per QR-Code wie eine App), mehrere Nutzer mit Rechten, Zwei-Faktor-Anmeldung (Authenticator-App + Notfallcodes), Siri-Kurzbefehle, Push per Telegram
 - **Heimserver:** läuft auf Wunsch rund um die Uhr auf einem Raspberry Pi oder Mini-PC mit Linux
 
