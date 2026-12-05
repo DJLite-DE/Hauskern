@@ -64,7 +64,7 @@ def _media_keys():
     return KEYS
 
 APP = "Hauskern"
-VERSION = "8.16.0"
+VERSION = "8.16.1"
 OLD_APPS = ("Heimora", "Heimzentrale", "FritzMonitor")  # frühere Namen – Einstellungen werden übernommen
 HERE = os.path.dirname(os.path.abspath(__file__))
 
@@ -6069,17 +6069,25 @@ h1{{font-size:34px;margin:0 0 6px}}p{{font-size:18px;margin:4px 0;color:#444}}
     # ---------------- Hintergrund-Worker ----------------
     def _worker(self):
         next_full = next_smart = 0.0
+        retry_at, retry_wait = 0.0, 10  # Router nicht erreichbar (z. B. Netz nach Neustart noch nicht da) → erneut
         while not self.stop.is_set():
             due = min(next_full, next_smart)
+            if retry_at:
+                due = min(due, retry_at)
             try:
                 job = self.jobs.get(timeout=max(0.05, due - time.time()))
             except queue.Empty:
                 job = ("tick",)
+                if retry_at and time.time() >= retry_at:
+                    retry_at = 0.0
+                    if self.client is None and self.router_kind() != "none":
+                        job = ("connect",)
             kind = job[0]
             try:
                 if kind == "quit":
                     return
                 if kind == "connect":
+                    retry_at = 0.0
                     self.results.put(("status", "Verbinde …"))
                     if self.router_kind() == "generic":
                         from router import GenericRouter
@@ -6088,6 +6096,7 @@ h1{{font-size:34px;margin:0 0 6px}}p{{font-size:18px;margin:4px 0;color:#444}}
                         cl = FritzClient(self.cfg["host"], self.cfg["user"], self.password)
                     cl.connect()
                     self.client = cl
+                    retry_wait = 10
                     self.smart_pause_until = 0.0
                     self.results.put(("connected", None))
                     next_full = 0.0
@@ -6116,10 +6125,15 @@ h1{{font-size:34px;margin:0 0 6px}}p{{font-size:18px;margin:4px 0;color:#444}}
             except FritzError as e:
                 self.results.put(("error", str(e)))
                 next_full = next_smart = time.time() + max(10, self.cfg.get("interval", 5))
+                # falsches Passwort nicht wiederholen – sonst sperrt die FRITZ!Box die Anmeldung
+                if kind == "connect" and "Anmeldung fehlgeschlagen" not in str(e):
+                    retry_at, retry_wait = time.time() + retry_wait, min(retry_wait * 2, 300)
             except Exception as e:  # unerwartet, App soll weiterlaufen
                 log.exception("Unerwarteter Fehler im Hintergrund (%s)", kind)
                 self.results.put(("error", f"{type(e).__name__}: {e}"))
                 next_full = next_smart = time.time() + 10
+                if kind == "connect":
+                    retry_at, retry_wait = time.time() + retry_wait, min(retry_wait * 2, 300)
 
     def _refresh_extra(self, b):
         """Zusätzliche FRITZ!Box (z. B. Repeater) – nur Infos und WLAN."""

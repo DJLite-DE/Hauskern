@@ -1,14 +1,14 @@
 {
  "app": "Hauskern",
- "version": "8.16.0",
+ "version": "8.16.1",
  "edition": "consumer",
  "files": {
   "ANLEITUNG-HEIMSERVER.txt": "b5b42788a54011dcb4c7a86fdb27c56d00887cc469d765b24d00368a5bdbfed2",
   "ANLEITUNG.txt": "19ece4b1ef0071291f30093d8eb4e666cae1387c13ce3e4a9e9c54746a07efcd",
   "Hauskern-Setup.cmd": "d6ca331a8354cfbf53f7b10c52c5afeb5c73b4772365e96d44f64bbd55d36922",
-  "Hauskern.pyw": "2de1e3ec8b14e8811be4089bfa7848d14b5d3fdd717fd8981b234b353b548626",
+  "Hauskern.pyw": "b35626e6e3653be03712c7e79bd2e5b8c59be69eae214850e4b803dc5f224eab",
   "LICENSE.txt": "3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986",
-  "LIESMICH.md": "4e14a5d20032c00cb423a0318bdeb482da4fd4c44f4dc6f32800cd0a39b2099f",
+  "LIESMICH.md": "5bcf852b285604a8e1868a71a0f3962d0fcad6f83601f0a05d78a7b8df717393",
   "README.md": "81d0f1ffeec7feedba1ff0ec11f9d764c792564d34a81f11598515aaee00f5f6",
   "RECHTLICHES.txt": "9646f222afb7987d125ef3fc622b6a1a7a1e534488b63ca4790d33c04c64cda6",
   "appliances.py": "7ebfdd704e0fc2c99af189ff94940c25feffffe77e254aaff6774c306aef2150",
@@ -89,5 +89,5 @@
   "wizard.py": "04d29ccdd52d7d20c5321268bdfb12ab33b5508f0806621c08d60d0ada3a6609",
   "wxalerts.py": "f76df7c0c80f97a0bbbe5d20f4ad489e834b828b1dcbaf7cdf10e6fc386d9150"
  },
- "sig": "c893e59ae080705008e24925dde7d78b78f42575901a2bda04dbf7f64bd488f7837b05bbe14e5f5647672c9fa08791a666193b1ea2df65e3ffcafbb1c3ae5d0e"
+ "sig": "12b47408763c6274c5ff43019cab3442b74b68de9b4f05c5eacb5ba76a82e93c11e37672b7f865f27b49193333d0edb9de140260821a38b9e032eb6b207af00f"
 }

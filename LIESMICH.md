@@ -2,6 +2,13 @@
 
 # Hauskern – dein Zuhause, lokal, an einem Ort
 
+## Neu in Version 8.16.1: Verbindet sich nach einem Neustart selbst wieder 🔌
+
+- War die FRITZ!Box (oder der Router) beim Start noch nicht erreichbar – etwa nach einem Neustart oder
+  Stromausfall –, versucht Hauskern es jetzt von selbst erneut (nach 10 Sekunden, dann in wachsenden
+  Abständen, höchstens alle 5 Minuten). Bisher blieb der Statuspunkt am Handy rot, bis man neu startete.
+- Bei falschem Passwort wird nicht wiederholt, damit die FRITZ!Box die Anmeldung nicht sperrt.
+
 ## Neu in Version 8.16: Ganz neuer Aufbau – Salbei & Pfirsich 🌿
 
 - **Neuer Standard-Look „Salbei & Pfirsich“**: hell mit Mint und Pfirsich, weiße Karten mit weichen Schatten,
