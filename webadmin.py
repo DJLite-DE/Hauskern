@@ -25,7 +25,10 @@ ADMIN_SECTIONS = [
     ("cameras", "📷 Kameras", "Tapo, Reolink, ONVIF, RTSP"),
     ("users", "👥 Handy-Nutzer & Rechte", "PINs und wer was darf"),
     ("push", "🔔 Push-Nachrichten", "ntfy, Pushover, Telegram"),
-    ("power", "⚡ Strompreis & Warnungen", "Arbeitspreis, Budget"),
+    ("power", "⚡ Strompreis & Warnungen", "Arbeitspreis, Budget, Hauszähler"),
+    ("alltag", "☀️ Alltag & Hausgeist", "Morgen-Briefing, Müll-Erinnerung, Tagesgeschichte"),
+    ("waechter", "🩺 Dienste-Wächter", "Meldet, wenn Immich, Freigaben oder Sicherungen klemmen"),
+    ("paperless", "🧾 Paperless (Dokumente)", "Kachel, Suche und Push für neue Dokumente"),
     ("weather", "🌦 Wetter", "Ort automatisch oder fest"),
     ("voice", "🎙 Alexa & Google Home", "Was die Sprachassistenten sehen dürfen"),
     ("backup", "💾 Sicherung", "Jede Nacht automatisch – wiederherstellen"),
@@ -806,10 +809,25 @@ def get_power(app, ident):
     fields = [F("price", "Arbeitspreis (ct/kWh)", "number", hint="steht auf der Stromrechnung"),
               F("budget", "Monatsbudget (€)", "number", hint="0 = kein Budget"),
               F("report", "Monatsbericht am 1.", "bool"), F("outliers", "Warnen bei ungewöhnlich hohem Verbrauch", "bool"),
-              F("budget_warn", "Warnen, wenn das Budget überschritten wird", "bool")]
+              F("budget_warn", "Warnen, wenn das Budget überschritten wird", "bool"),
+              F("meter", "Hauszähler (Ausleser am Stromzähler)", "choice", _meter_opts(app),
+                hint="Misst den ganzen Haushalt, z. B. FRITZ!Smart Energy 250. Wird nicht zu den Steckdosen addiert."),
+              F("meter_push", "Melden, wenn der Zähler-Ausleser keine Verbindung hat", "bool")]
+    import zaehler as Z
+    z = Z.cfg_of(app.cfg)
     return _form(fields, {"price": app.cfg.get("price_ct", 35.0), "budget": ps["budget_eur"], "report": ps["report"],
-                          "outliers": ps["outliers"], "budget_warn": ps["budget_warn"]},
-                 hint="Gemessen wird alles an FRITZ!DECT-Messsteckdosen.", title="Strompreis & Warnungen")
+                          "outliers": ps["outliers"], "budget_warn": ps["budget_warn"],
+                          "meter": z.get("ain", "auto") or "none", "meter_push": bool(z.get("offline_push", True))},
+                 hint="Gemessen wird an FRITZ!DECT-Messsteckdosen und – falls vorhanden – am Hauszähler. "
+                      "Abschlag-Check und Ablesungen: Stromkosten (⚡) am Handy öffnen.", title="Strompreis & Warnungen")
+
+
+def _meter_opts(app):
+    opts = [("auto", "automatisch erkennen"), ("none", "– keiner –")]
+    for d in (app.data.get("smart") or []):
+        if not d.get("is_group") and d.get("energy_kwh") is not None:
+            opts.append((d["ain"], f"{d['name']} ({d.get('product') or 'Gerät'})"))
+    return opts
 
 
 def post_power(app, op, ident, vals, user):
@@ -818,6 +836,13 @@ def post_power(app, op, ident, vals, user):
     ps.update(budget_eur=max(0.0, _num(vals.get("budget") or 0, "Budget", 0, 100000)), report=bool(vals.get("report")),
               outliers=bool(vals.get("outliers")), budget_warn=bool(vals.get("budget_warn")))
     app.cfg["price_ct"], app.cfg["power"] = price, ps
+    import zaehler as Z
+    z = Z.cfg_of(app.cfg)
+    if "meter" in vals:
+        m = _choice(vals.get("meter"), _meter_opts(app), "Hauszähler")
+        z["ain"] = "" if m == "none" else m
+    if "meter_push" in vals:
+        z["offline_push"] = bool(vals.get("meter_push"))
     app.save()
     app.analyze_power()
     return True, "Gespeichert", {}
@@ -1573,3 +1598,158 @@ def get_wall(app, ident):
 
 def post_wall(app, op, ident, vals, user):
     return True, "Nichts zu speichern", {}
+
+
+# --- Alltag: Morgen-Briefing, Müll, Hausgeist --------------------------------- #
+def get_alltag(app, ident):
+    import alltag as AL
+    c = AL.cfg_of(app.cfg)
+    b, m, h, k = c["briefing"], c["muell"], c["hausgeist"], c["ki"]
+    fields = [F("b_on", "☀️ Morgen-Briefing senden", "bool",
+                hint="Wetter, Termine, Müll, laufender Druck, Warnungen – als Push-Nachricht"),
+              F("b_time", "Uhrzeit", "time"), F("b_days", "An diesen Tagen", "days"),
+              F("m_on", "🗑️ Müll-Erinnerung am Vorabend", "bool",
+                hint="Liest Abfuhrtermine aus deinen Kalendern. Tipp: den Abfuhrkalender deiner Stadt als iCal-Link "
+                     "unter Kalender hinzufügen."),
+              F("m_time", "Erinnern um", "time"),
+              F("m_words", "Weitere Stichworte (mit Komma)", hint="z. B. Blaue Tonne, Grüne Tonne – Tonne, Müll, "
+                                                                     "Papier, Bio, Gelb, Rest erkennt Hauskern schon"),
+              F("h_on", "👻 Hausgeist: Tagesgeschichte am Abend", "bool",
+                hint="Kurze Zusammenfassung aus dem Logbuch: wer kam und ging, Drucke, Auffälligkeiten"),
+              F("h_time", "Uhrzeit", "time"),
+              F("k_on", "🧠 Lokale KI (Ollama) erzählt locker nach", "bool",
+                hint="Standard aus. Ohne KI gibt's eine sachliche Zusammenfassung. Es geht nichts ins Internet."),
+              F("k_url", "Ollama-Adresse", hint="z. B. http://192.168.178.20:11434 (Gaming-PC)"),
+              F("k_model", "Modell", hint="z. B. qwen2.5:7b oder llama3.1:8b")]
+    vals = {"b_on": bool(b.get("enabled")), "b_time": b.get("time", "06:45"), "b_days": b.get("days") or list(range(7)),
+            "m_on": bool(m.get("enabled")), "m_time": m.get("time", "18:00"), "m_words": m.get("words", ""),
+            "h_on": bool(h.get("enabled")), "h_time": h.get("time", "21:30"),
+            "k_on": bool(k.get("enabled")), "k_url": k.get("url", ""), "k_model": k.get("model", "qwen2.5:7b")}
+    return _form(fields, vals, title="Alltag & Hausgeist",
+                 hint="Alles geht über deine Push-Nachrichten (z. B. Telegram) an den ganzen Haushalt.",
+                 buttons=[{"op": "briefing", "label": "Briefing jetzt testen"},
+                          {"op": "hausgeist", "label": "Hausgeist jetzt testen"}])
+
+
+def post_alltag(app, op, ident, vals, user):
+    import alltag as AL
+    import automations as A
+    c = AL.cfg_of(app.cfg)
+    if op in ("briefing", "hausgeist"):
+        if op == "briefing":
+            title, text = AL.briefing(app._briefing_info())
+            app.push("briefing", title, text, False, None)
+        else:
+            r = app.hausgeist_text()
+            title, text = "👻 Der Hausgeist erzählt", r["text"]
+            app.push("hausgeist", title, text, False, None)
+        return True, f"Gesendet ✅ – {title}", {}
+    for k in ("b_time", "m_time", "h_time"):
+        if vals.get(k) and A._hm(vals[k]) is None:
+            raise Bad("Uhrzeit bitte als HH:MM, z. B. 06:45")
+    url = str(vals.get("k_url") or "").strip()
+    if url and not url.startswith(("http://", "https://")):
+        raise Bad("Ollama-Adresse bitte mit http:// angeben")
+    days = sorted({int(x) for x in (vals.get("b_days") or []) if str(x).isdigit() and 0 <= int(x) <= 6})
+    c["briefing"].update(enabled=bool(vals.get("b_on")), time=str(vals.get("b_time") or "06:45").strip(),
+                         days=days or list(range(7)))
+    c["muell"].update(enabled=bool(vals.get("m_on")), time=str(vals.get("m_time") or "18:00").strip(),
+                      words=str(vals.get("m_words") or "").strip()[:200])
+    c["hausgeist"].update(enabled=bool(vals.get("h_on")), time=str(vals.get("h_time") or "21:30").strip())
+    c["ki"].update(enabled=bool(vals.get("k_on")) and bool(url), url=url,
+                   model=str(vals.get("k_model") or "qwen2.5:7b").strip()[:60])
+    app.save()
+    return True, "Gespeichert", {}
+
+
+# --- Dienste-Wächter ---------------------------------------------------------- #
+def get_waechter(app, ident):
+    c = app.cfg.setdefault("waechter", {})
+    eig = "\n".join(f"{x['name']} = {x['url']}" for x in c.get("eigene") or [])
+    res = getattr(app, "waechter_res", None) or []
+    st = "\n".join(f"{'✅' if r['ok'] else '⚠️'} {r['name']} · {r['info']}" for r in res) or \
+        "Noch keine Prüfung (läuft alle 5 Minuten auf dem Heimserver)."
+    fields = [F("on", "Dienste überwachen und bei Problemen melden", "bool"),
+              F("eigene", "Weitere Dienste (eine Zeile je Dienst: Name = Adresse)", "longtext",
+                hint="z. B. Paperless = http://127.0.0.1:8000 – Immich und Paperless erkennt Hauskern von selbst")]
+    return _form(fields, {"on": c.get("enabled", True), "eigene": eig}, hint=st, title="Dienste-Wächter")
+
+
+def post_waechter(app, op, ident, vals, user):
+    c = app.cfg.setdefault("waechter", {})
+    eig = []
+    for ln in str(vals.get("eigene") or "").splitlines():
+        if "=" not in ln:
+            continue
+        n, u = (x.strip() for x in ln.split("=", 1))
+        if not n or not u.startswith(("http://", "https://")):
+            raise Bad(f"„{ln.strip()}“: bitte so: Name = http://adresse")
+        eig.append({"name": n[:40], "url": u[:200]})
+    c["enabled"] = bool(vals.get("on"))
+    c["eigene"] = eig[:20]
+    app.save()
+    return True, "Gespeichert", {}
+
+
+# --- Paperless ------------------------------------------------------------------ #
+def get_paperless(app, ident):
+    import paperless as PL
+    c = PL.cfg_of(app.cfg)
+    st = getattr(app, "paperless_st", None) or {}
+    info = ("✅ verbunden – " + f"{st.get('total')} Dokumente") if st.get("ok") else \
+        ("⚠ " + st.get("error", "")) if st else "Noch nicht verbunden."
+    fields = [F("on", "Paperless in Hauskern anzeigen", "bool"),
+              F("url", "Adresse", hint="auf dem Heimserver selbst: http://127.0.0.1:8000"),
+              F("token", "API-Token", "password", hint="In Paperless: oben rechts → Profil → API-Token. Leer = bleibt."),
+              F("push", "Push bei neuen Dokumenten", "bool")]
+    return _form(fields, {"on": bool(c.get("enabled")), "url": c.get("url"), "token": "", "push": c.get("push", True)},
+                 hint=info + "\nEinrichten: auf dem Heimserver  sudo bash /opt/hauskern/paperless-einrichten.sh",
+                 buttons=[{"op": "areas", "label": "NAS-Bereiche „Eingang“ + „Dokumente-Archiv“ anlegen"}],
+                 title="Paperless (Dokumente)")
+
+
+def post_paperless(app, op, ident, vals, user):
+    import paperless as PL
+    c = PL.cfg_of(app.cfg)
+    if op == "areas":
+        made = PL.ensure_areas(app.nas)
+        return True, ("Angelegt: " + ", ".join(made)) if made else "Gibt es schon 👍", {}
+    url = str(vals.get("url") or "").strip().rstrip("/")
+    if not url.startswith(("http://", "https://")):
+        raise Bad("Adresse bitte mit http:// angeben")
+    tok = str(vals.get("token") or "").strip()
+    cand = tok or (app_unprotect(app, c.get("token")) if c.get("token") else "")
+    if vals.get("on"):
+        if not cand:
+            raise Bad("Bitte den API-Token eintragen")
+        try:
+            st = PL.status(url, cand)
+        except PL.PaperlessError as e:
+            raise Bad(str(e)) from None
+        msg = f"Verbunden ✅ – {st.get('total')} Dokumente"
+        if app.nas.cfg.get("data"):
+            made = PL.ensure_areas(app.nas)
+            if made:
+                msg += " · NAS-Bereiche angelegt: " + ", ".join(made)
+    else:
+        msg = "Gespeichert"
+    c.update(enabled=bool(vals.get("on")), url=url, push=bool(vals.get("push")))
+    if tok:
+        c["token"] = app_protect(app, tok)
+        c["last_id"] = 0
+    app.save()
+    try:
+        app._paperless_tick_once()
+    except Exception:  # noqa: BLE001
+        pass
+    return True, msg, {}
+
+
+def app_protect(app, v):
+    fn = getattr(app, "protect_secret", None)
+    return fn(v) if fn else v
+
+
+def app_unprotect(app, v):
+    fn = getattr(app, "unprotect_secret", None)
+    return fn(v) if fn else v

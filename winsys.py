@@ -92,6 +92,29 @@ def get_autostart(name):
         return False
 
 
+def startmenue_eintrag(name, script, symbol):
+    """„Hauskern“ ins Startmenü des angemeldeten Benutzers legen (falls noch nicht da)."""
+    if not IS_WIN or not os.environ.get("APPDATA"):
+        return False
+    ziel = os.path.join(os.environ["APPDATA"], "Microsoft", "Windows", "Start Menu", "Programs", name + ".lnk")
+    if os.path.exists(ziel):
+        return False
+    import subprocess
+
+    def q(s):  # für PowerShell: in einfachen Anführungszeichen zählt nur das ' selbst
+        return "'" + str(s).replace("'", "''") + "'"
+
+    script = os.path.abspath(script)
+    befehl = (f"$s=(New-Object -ComObject WScript.Shell).CreateShortcut({q(ziel)});"
+              f"$s.TargetPath={q(_pythonw())};$s.Arguments={q(chr(34) + script + chr(34))};"
+              f"$s.WorkingDirectory={q(os.path.dirname(script))};$s.Description={q(name)};")
+    if os.path.exists(symbol):
+        befehl += f"$s.IconLocation={q(os.path.abspath(symbol))};"
+    r = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", befehl + "$s.Save()"],
+                       capture_output=True, timeout=60, creationflags=0x08000000)  # ohne Konsolenfenster
+    return r.returncode == 0 and os.path.exists(ziel)
+
+
 # --------------------------------------------------------------------------- #
 # Tray-Icon
 # --------------------------------------------------------------------------- #

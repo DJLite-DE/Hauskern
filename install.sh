@@ -36,6 +36,8 @@ fi
 echo "==> Pakete installieren (Python, Tk, ffmpeg für Kameras und Zeitraffer, virtueller Bildschirm)"
 sudo apt-get update -qq
 sudo apt-get install -y python3 python3-tk ffmpeg xvfb xauth iputils-ping rsync >/dev/null
+echo "==> Für Vorschaubilder im Regal: PDF- und iPhone-Foto-Werkzeuge (optional)"
+sudo apt-get install -y poppler-utils libheif-examples >/dev/null 2>&1 || echo "   (nicht installierbar – das Regal zeigt dann Symbole statt Vorschau)"
 echo "==> Für die Kamera-Erkennung: OpenCV + NumPy (optional, ca. 100 MB)"
 sudo apt-get install -y python3-opencv python3-numpy >/dev/null 2>&1 \
   || echo "    (nicht verfügbar – Kamera-Erkennung bleibt aus, alles andere läuft)"

@@ -1,0 +1,210 @@
+# Hauskern – lokale Smart-Home-Zentrale · Copyright (C) 2026 Die Hauskern-Autoren
+# SPDX-License-Identifier: GPL-3.0-or-later – freie Software OHNE JEDE GEWÄHR, siehe LICENSE.txt
+"""
+alltag.py – kleine Helfer für jeden Tag:
+
+  ☀️ Morgen-Briefing   zur eingestellten Uhrzeit eine Nachricht mit Wetter, Terminen, Müll, Druck und Warnungen
+  🗑️ Müll-Erinnerung   am Vorabend „Morgen: Gelbe Tonne“ – aus jedem Kalender, der Abfuhrtermine enthält
+                       (z. B. der Abfuhrkalender der Stadt als iCal-Link unter Kalender)
+  👻 Hausgeist         abends eine kurze Tagesgeschichte aus dem Logbuch – sachlich, oder locker erzählt vom
+                       lokalen KI-Assistenten (Ollama), wenn der eingeschaltet ist
+
+Die Texte entstehen nur aus Daten, die Hauskern ohnehin hat. Ohne KI geht nichts aus dem Haus.
+"""
+import datetime as dt
+import json
+import re
+import time
+import urllib.error
+import urllib.request
+
+DEFAULT = {
+    "briefing": {"enabled": False, "time": "06:45", "days": [0, 1, 2, 3, 4, 5, 6], "last": ""},
+    "muell": {"enabled": True, "time": "18:00", "words": "", "last": ""},
+    "hausgeist": {"enabled": False, "time": "21:30", "last": ""},
+    "ki": {"enabled": False, "url": "", "model": "qwen2.5:7b"},
+}
+MUELL_RE = re.compile(r"tonne|müll|muell|abfall|altpapier|papier|bio(?:abfall|tonne|müll)?\b|gelb|gelber sack|"
+                      r"rest(?:müll|abfall)?\b|wertstoff|sperr|glas|leichtverpack|lvp|grünschnitt|schadstoff", re.I)
+WOCHENTAG = ["Montag", "Dienstag", "Mittwoch", "Donnerstag", "Freitag", "Samstag", "Sonntag"]
+
+
+def cfg_of(app_cfg):
+    c = app_cfg.setdefault("alltag", {})
+    for k, v in DEFAULT.items():
+        sub = c.setdefault(k, {})
+        for kk, vv in v.items():
+            sub.setdefault(kk, list(vv) if isinstance(vv, list) else vv)
+    return c
+
+
+def due(sub, now=None, key=None):
+    """Zur eingestellten Uhrzeit (und bis 3 Std. danach) einmal pro Tag fällig?"""
+    now = now or dt.datetime.now()
+    if not sub.get("enabled"):
+        return False
+    try:
+        hh, mm = (int(x) for x in str(sub.get("time", "07:00")).split(":"))
+    except ValueError:
+        return False
+    if "days" in sub and now.weekday() not in (sub.get("days") or []):
+        return False
+    t = now.replace(hour=hh, minute=mm, second=0, microsecond=0)
+    key = key or now.strftime("%Y-%m-%d")
+    return t <= now < t + dt.timedelta(hours=3) and sub.get("last") != key
+
+
+# --------------------------------------------------------------------------- #
+# Müll
+# --------------------------------------------------------------------------- #
+def ist_muell(title, extra_words=""):
+    if MUELL_RE.search(title or ""):
+        return True
+    for w in [x.strip() for x in str(extra_words or "").split(",") if x.strip()]:
+        if w.lower() in (title or "").lower():
+            return True
+    return False
+
+
+def muell_am(events, tag, extra_words=""):
+    """Titel der Abfuhrtermine an einem Tag (dt.date)."""
+    out = []
+    for e in events or []:
+        s = e.get("start")
+        if s is None:
+            continue
+        d = s.date() if hasattr(s, "date") else s
+        if d == tag and ist_muell(e.get("title", ""), extra_words):
+            t = re.sub(r"\s+", " ", e["title"]).strip()
+            if t not in out:
+                out.append(t)
+    return out
+
+
+def naechste_abfuhr(events, ab, extra_words="", tage=21):
+    for i in range(tage):
+        d = ab + dt.timedelta(days=i)
+        m = muell_am(events, d, extra_words)
+        if m:
+            return d, m
+    return None, []
+
+
+# --------------------------------------------------------------------------- #
+# Morgen-Briefing
+# --------------------------------------------------------------------------- #
+def termine_heute(events, heute):
+    out = []
+    for e in events or []:
+        s, en = e.get("start"), e.get("end")
+        if s is None:
+            continue
+        d0 = s.date() if hasattr(s, "date") else s
+        d1 = (en.date() if hasattr(en, "date") else en) if en else d0
+        if e.get("allday"):
+            hit = d0 <= heute < max(d1, d0 + dt.timedelta(days=1))
+        else:
+            hit = d0 == heute
+        if hit and not ist_muell(e.get("title", "")):
+            out.append(("ganztägig" if e.get("allday") else s.strftime("%H:%M")) + " " + e.get("title", ""))
+    return out
+
+
+def briefing(info, now=None):
+    """info: {"name", "wetter": weather_view(), "events", "drucker": [..], "warnungen": [..], "strom_gestern"}
+    → (Titel, Text)"""
+    now = now or dt.datetime.now()
+    heute = now.date()
+    zeilen = []
+    w = info.get("wetter")
+    if w and w.get("days"):
+        d = w["days"][0]
+        z = f"{d.get('emoji', '')} {d.get('text', '')}, {round(d['min'])}–{round(d['max'])} °C"
+        if d.get("prob"):
+            z += f", Regen {d['prob']} %"
+        zeilen.append(z)
+        if w.get("warn"):
+            zeilen.append(f"⚠️ {w['warn']}")
+    t = termine_heute(info.get("events"), heute)
+    if t:
+        zeilen.append("📅 " + (" · ".join(t[:5]) + (f" (+{len(t) - 5})" if len(t) > 5 else "")))
+    else:
+        zeilen.append("📅 Heute keine Termine")
+    m = muell_am(info.get("events"), heute, info.get("muell_words", ""))
+    if m:
+        zeilen.append("🗑️ Heute: " + ", ".join(m))
+    else:
+        d, mm = naechste_abfuhr(info.get("events"), heute + dt.timedelta(days=1), info.get("muell_words", ""), 7)
+        if d:
+            zeilen.append(f"🗑️ {'Morgen' if d == heute + dt.timedelta(days=1) else WOCHENTAG[d.weekday()]}: "
+                          + ", ".join(mm))
+    for p in info.get("drucker") or []:
+        zeilen.append(f"🖨 {p}")
+    if info.get("strom_gestern") is not None:
+        zeilen.append(f"⚡ Gestern {info['strom_gestern']:.1f} kWh".replace(".", ","))
+    for x in (info.get("warnungen") or [])[:4]:
+        zeilen.append(f"⚠️ {x}")
+    name = (info.get("name") or "").strip()
+    titel = f"☀️ Guten Morgen{', ' + name if name else ''}! {WOCHENTAG[now.weekday()]}, {now.strftime('%d.%m.')}"
+    return titel, "\n".join(zeilen)
+
+
+# --------------------------------------------------------------------------- #
+# Hausgeist
+# --------------------------------------------------------------------------- #
+KATEGORIE = {"Anwesenheit": "👣", "Drucker": "🖨", "Gerät": "🔌", "Netzwerk": "🌐", "Kamera": "📷", "Automation": "⚙️",
+             "NAS": "💽", "App": "🏠"}
+
+
+def tagesdaten(events, t0, t1):
+    """Logbuch-Zeilen [(ts, kind, name, text)] eines Tages → kompakte Fakten."""
+    ev = [e for e in events if t0 <= e[0] < t1]
+    ev.sort()
+    fakten = []
+    kommen = [e for e in ev if e[1] == "Anwesenheit"]
+    drucke = [e for e in ev if e[1] == "Drucker" and re.search(r"fertig|abgebrochen|Fehler", e[3] or "", re.I)]
+    probleme = [e for e in ev if re.search(r"⚠|Problem|fehlgeschlagen|offline|weg|Fehler", e[3] or "")
+                and e[1] not in ("Anwesenheit",) and e[2] not in ("Diagnose", "Hausgeist", "Morgen-Briefing")]
+    for e in kommen[:12]:
+        fakten.append(f"{time.strftime('%H:%M', time.localtime(e[0]))} {e[2]} {e[3]}".strip())
+    for e in drucke[:6]:
+        fakten.append(f"{time.strftime('%H:%M', time.localtime(e[0]))} Druck: {e[3]}")
+    for e in probleme[:6]:
+        fakten.append(f"{time.strftime('%H:%M', time.localtime(e[0]))} {e[2]}: {e[3]}".strip())
+    return {"anzahl": len(ev), "anwesenheit": len(kommen), "drucke": len(drucke), "probleme": len(probleme),
+            "fakten": fakten}
+
+
+def sachlich(td, extra=None):
+    teile = []
+    if td["anwesenheit"]:
+        teile.append(f"{td['anwesenheit']} × kommen/gehen")
+    if td["drucke"]:
+        teile.append(f"{td['drucke']} Druck{'e' if td['drucke'] != 1 else ''} beendet")
+    if td["probleme"]:
+        teile.append(f"{td['probleme']} Auffälligkeit{'en' if td['probleme'] != 1 else ''}")
+    kopf = ("Heute: " + ", ".join(teile) + ".") if teile else "Ein ruhiger Tag – nichts Besonderes passiert."
+    zeilen = [kopf] + [f"• {f}" for f in td["fakten"][:10]]
+    for x in extra or []:
+        zeilen.append(f"• {x}")
+    return "\n".join(zeilen)
+
+
+def ki_erzaehlen(kcfg, td, extra=None, timeout=60):
+    """Lokale KI (Ollama) erzählt den Tag locker nach. None, wenn nicht erreichbar/ausgeschaltet."""
+    if not kcfg.get("enabled") or not kcfg.get("url"):
+        return None
+    fakten = "\n".join(td["fakten"] + list(extra or [])) or "Nichts Besonderes."
+    prompt = ("Du bist der freundliche Hausgeist einer Familie. Erzähle in höchstens 5 kurzen, lockeren Sätzen auf "
+              "Deutsch, was heute im Haus los war. Erfinde nichts, nutze nur diese Fakten:\n" + fakten)
+    body = json.dumps({"model": kcfg.get("model") or "qwen2.5:7b", "prompt": prompt, "stream": False,
+                       "options": {"temperature": 0.6, "num_predict": 220}}).encode("utf-8")
+    url = str(kcfg["url"]).rstrip("/") + "/api/generate"
+    try:
+        op = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with op.open(urllib.request.Request(url, data=body, headers={"Content-Type": "application/json"}),
+                     timeout=timeout) as r:
+            txt = (json.loads(r.read() or b"{}").get("response") or "").strip()
+            return txt or None
+    except (urllib.error.URLError, OSError, ValueError):
+        return None

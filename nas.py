@@ -230,9 +230,12 @@ class Nas:
         self.disks_t = 0
         self.scanning = False
         self.mirror_state = {"running": False, "file": "", "done": 0, "total": 0, "folder": "", "started": 0}
+        self._est_t = 0.0          # letzte Größen-Schätzung (Sicherung „Alles“ vorab beurteilen)
+        self._est_running = False
         self._stop = threading.Event()
         self._lock = threading.Lock()
         self.last_error = ""
+        self._geheilt = False
 
     # ---- Einstellungen ----
     @property
@@ -263,6 +266,7 @@ class Nas:
             self.disks_t = time.time()
         finally:
             self.scanning = False
+        self._selbstheilung()
         return self.disks
 
     def part_by_uuid(self, u):
@@ -325,9 +329,8 @@ class Nas:
         c["data" if role == "daten" else "backup"] = entry
         if role == "daten":
             had = {f["id"] for f in c["folders"]}
-            used = p.get("used") or 0
-            if used > 1e9 and "bestand" not in had:  # da liegt schon was → als „Bestehende Daten“ zeigen
-                c["folders"].insert(0, dict(BESTAND))
+            if "bestand" not in had:  # da liegt schon was → als „Bestehende Daten“ zeigen
+                self._bestand_pruefen()
             for f in DEFAULT_FOLDERS:
                 if f["id"] not in had:
                     c["folders"].append(dict(f))
@@ -386,6 +389,40 @@ class Nas:
             self.app.log("NAS", disk["name"], "geleert und neu eingerichtet")
             self.rescan(force=True)
         return ok, msg
+
+    def _bestand_pruefen(self):
+        """Liegt auf der eingebundenen Datenplatte schon etwas (außer unserem NAS-Ordner)? Dann erscheint es als
+        „Bestehende Daten“. Geprüft wird am eingebundenen Ordner selbst – eine noch nicht eingebundene Platte meldet
+        ihre Belegung oft gar nicht (so ging das bei NTFS-Platten schief)."""
+        c = self.cfg
+        base = self.mount_of("daten")
+        if not base or any(f.get("id") == "bestand" for f in c["folders"]) or not self.mounted("daten"):
+            return False
+        ignorieren = {NAS_DIR, MARKER, "System Volume Information", "$RECYCLE.BIN", "lost+found", "desktop.ini"}
+        try:
+            etwas = any(n not in ignorieren for n in os.listdir(base))
+        except OSError:
+            return False
+        if not etwas:
+            return False
+        c["folders"].insert(0, dict(BESTAND))
+        return True
+
+    def _selbstheilung(self):
+        """Einmal je Start: hat eine Datenplatte schon Inhalt, aber „Bestehende Daten“ fehlt (Fehler bis 8.19.0)?"""
+        if self._geheilt or self.platform() != "server":
+            return
+        self._geheilt = True
+
+        def arbeit():
+            try:
+                if self._bestand_pruefen():
+                    self.app.save()
+                    self.apply_shares()
+                    self.app.log("NAS", "Bestehende Daten", "nachträglich erkannt und freigegeben")
+            except Exception:  # noqa: BLE001
+                pass
+        threading.Thread(target=arbeit, daemon=True).start()
 
     def _make_dirs(self):
         base = self.mount_of("daten")
@@ -540,6 +577,69 @@ class Nas:
             sel = [f for f in sel if f["id"] != "bestand"]
         return sel
 
+    def estimate_sizes(self, max_age=24 * 3600):
+        """Größen aller Bereiche im Hintergrund schätzen (nur lesen, nichts kopieren), damit „passt/passt nicht“
+        schon VOR der ersten Sicherung angezeigt werden kann – auch für „Alles“ inkl. „Bestehende Daten“."""
+        if self._est_running or self.mirror_state["running"] or not self.cfg.get("data"):
+            return False
+        if time.time() - self._est_t < max_age:
+            return False
+        if not self.mounted("daten"):
+            return False
+        self._est_running = True
+        self._est_t = time.time()
+
+        def walk_size(root, skip_top=()):
+            total = n = 0
+            stack = [root]
+            while stack and not self._stop.is_set():
+                d = stack.pop()
+                try:
+                    with os.scandir(d) as it:
+                        for e in it:
+                            if d == root and (e.name in skip_top or e.name.startswith(".Trash")):
+                                continue
+                            try:
+                                if e.is_dir(follow_symlinks=False):
+                                    stack.append(e.path)
+                                elif e.is_file(follow_symlinks=False):
+                                    total += e.stat(follow_symlinks=False).st_size
+                                    n += 1
+                            except OSError:
+                                pass
+                except OSError:
+                    pass
+            return total, n
+
+        def run():
+            try:
+                for f in list(self.cfg["folders"]):
+                    src = self.folder_path(f)
+                    if not src or not os.path.isdir(src):
+                        continue
+                    skip = (NAS_DIR, MARKER, TRASH_DIR, "lost+found", "System Volume Information", "$RECYCLE.BIN") \
+                        if f["id"] == "bestand" else ()
+                    b, n = walk_size(src, skip)
+                    f["size_est"], f["count_est"], f["size_est_t"] = b, n, int(time.time())
+            except Exception:  # noqa: BLE001
+                import logging
+                logging.getLogger("hauskern").exception("NAS-Größen schätzen")
+            finally:
+                self._est_running = False
+                try:
+                    self.app.save()
+                except Exception:  # noqa: BLE001
+                    pass
+        threading.Thread(target=run, daemon=True, name="NAS-Größen").start()
+        return True
+
+    @staticmethod
+    def _fsize(f):
+        """Bekannte Größe: echte aus der letzten Sicherung, sonst die Schätzung."""
+        if f.get("size") is not None:
+            return f["size"]
+        return f.get("size_est")
+
     def mirror_now(self, force=False):
         c = self.cfg
         if self.mirror_state["running"]:
@@ -690,11 +790,18 @@ class Nas:
                               "used_pct": round((u.total - u.free) / u.total * 100) if u and u.total else None,
                               "total_text": D.fmt_size(u.total) if u else "", "free_text": D.fmt_size(u.free) if u else ""}
         sel = self.mirror_plan()
-        need = sum(f.get("size") or 0 for f in sel)
+        self.estimate_sizes()
+        need = sum(self._fsize(f) or 0 for f in sel)
+        unknown = any(self._fsize(f) is None for f in sel)
+        alles = [f for f in c["folders"]]
+        need_all = sum(self._fsize(f) or 0 for f in alles)
+        all_unknown = any(self._fsize(f) is None for f in alles)
         bfree = (free.get("sicherung") or {}).get("total")
         folders = [{"id": f["id"], "icon": f.get("icon", "📁"), "name": f["name"], "info": f.get("info", ""),
                     "share": f.get("share", False), "readonly": f.get("readonly", False), "backup": f.get("backup", False),
-                    "in_backup": f in sel, "size_text": D.fmt_size(f["size"]) if f.get("size") is not None else "",
+                    "in_backup": f in sel,
+                    "size_text": D.fmt_size(self._fsize(f)) if self._fsize(f) is not None else "",
+                    "size_estimated": f.get("size") is None and f.get("size_est") is not None,
                     "count": f.get("count"), "path": self.folder_path(f)} for f in c["folders"]]
         m = c["mirror"]
         return {"ok": True, "platform": plat, "can_edit": can_edit, "scanning": self.scanning,
@@ -704,7 +811,12 @@ class Nas:
                            "last": m.get("last"), "running": self.mirror_state["running"],
                            "progress": dict(self.mirror_state), "need_text": D.fmt_size(need) if need else "",
                            "fits": None if not (need and bfree) else need < bfree * 0.95,
-                           "need_pct": round(need / bfree * 100) if need and bfree else None},
+                           "need_pct": round(need / bfree * 100) if need and bfree else None,
+                           "estimating": self._est_running, "need_unknown": unknown,
+                           # Vorschau für den jeweils ANDEREN Modus – v. a. „Alles“ vor dem Umschalten
+                           "all_text": D.fmt_size(need_all) if need_all else "",
+                           "all_fits": None if (all_unknown or not need_all or not bfree) else need_all < bfree * 0.95,
+                           "all_pct": round(need_all / bfree * 100) if need_all and bfree and not all_unknown else None},
                 "sleep_min": c["sleep_min"], "share_user": c.get("share_user") or "nas",
                 "share_pw_set": bool(c.get("share_pw")), "host": self.app_host()}
 

@@ -2,6 +2,52 @@
 
 # Hauskern – dein Zuhause, lokal, an einem Ort
 
+## Neu in Version 8.20.1: Der richtige Stromzähler ⚡
+
+- **Hauszähler-Erkennung korrigiert:** AVM nennt auch die Steckdosen inzwischen „FRITZ!Smart Energy 200/210“. In 8.20.0 konnte deshalb eine Steckdose (z. B. der 3D-Drucker) als Hauszähler gelten. Jetzt zählt nur ein Smart Energy, das nichts schalten kann – also der Ausleser am Stromzähler.
+- Die dabei falsch gespeicherte automatische Ablesung wird entfernt; Ablesungen gehören jetzt fest zu ihrem Zähler.
+- Die leere Doppel-Kachel des FRITZ!Smart Energy 250 (das „Gehäuse“ ohne eigene Werte) wird ausgeblendet. Die Batterieanzeige bleibt.
+
+## Neu in Version 8.20.0: Stromzähler, Regal-Vorschau, Alltag-Helfer und ein Wächter für den Heimserver ⚡🖼☀️🩺
+
+- **⚡ Hauszähler (z. B. FRITZ!Smart Energy 250):** Wird erkannt und nicht mehr zu den Steckdosen addiert (vorher zählte alles doppelt). Neu: **„Sonstiges“** = Haus minus Messsteckdosen, der **Zählerstand** wie am Zähler (mit Ablesungen), **Abschlag-Check** (Nachzahlung oder Guthaben?), **Grundlast** der Wohnung mit Hinweis, wenn sie steigt, und eine Meldung, wenn der Ausleser die Verbindung verliert. Unter ⚡ Stromkosten am Handy.
+- **Falsche Riesen-Sprünge weg:** Verliert der Zähler-Ausleser die Verbindung, rechnet die FRITZ!Box danach manchmal den ganzen Zählerstand als Verbrauch eines Tages. Solche Werte sortiert Hauskern jetzt aus und zählt einfach weiter.
+- **🖼 Dein Regal mit Vorschau:** Galerie-Ansicht mit Vorschaubildern für Fotos (auch iPhone-HEIC), Videos (Standbild, Laufzeit, Abspielen mit Vorspulen) und PDFs (erste Seite). Großansicht zum Wischen, Textdateien direkt lesen. Gemacht fürs iPhone. Die Vorschaubilder liegen auf der System-SSD – an deinen Dateien ändert sich nichts.
+- **🩺 Dienste-Wächter:** Prüft auf dem Heimserver alle 5 Minuten Immich, Paperless, die Freigaben, den freien Platz aller Laufwerke und ob die Sicherungen geklappt haben. Meldet sich nur, wenn etwas ausfällt – und wenn es wieder läuft.
+- **🌐 Internet-Protokoll:** Abbrüche, Neuverbindungen, neue IP-Adresse und Leitungsgeschwindigkeit werden mitgeschrieben – mit Übersicht und Export als Tabelle (z. B. für den Anbieter). Internet-Kachel antippen.
+- **☀️ Morgen-Briefing:** Auf Wunsch jeden Morgen eine Nachricht mit Wetter, Terminen, Müll, laufendem Druck und Warnungen (⚙ → Alltag & Hausgeist, standardmäßig aus).
+- **🗑️ Müll-Erinnerung:** Am Vorabend „Morgen: Gelbe Tonne“ – aus jedem Kalender mit Abfuhrterminen (den Abfuhrkalender deiner Stadt als iCal-Link unter Kalender eintragen). Kachel „Müllabfuhr“ bei den Terminen.
+- **👻 Hausgeist:** Abends eine kurze Tagesgeschichte aus dem Logbuch. Mit lokaler KI (Ollama, standardmäßig aus) locker erzählt, sonst sachlich.
+- **🧾 Paperless (Dokumente):** Anbindung an Paperless-ngx – Kachel mit Suche, Push bei neuen Dokumenten, NAS-Bereiche „Eingang“ und „Dokumente-Archiv“. Einrichten auf dem Heimserver: `sudo bash /opt/hauskern/paperless-einrichten.sh`.
+- **Behoben:** „Einstellungen an den Heimserver senden“ überschreibt die Sicherungs-Einstellungen des Servers nicht mehr. Hauskern startet per Autostart **minimiert in der Taskleiste** statt nur im Infobereich. Gewollte Neustarts stehen mit Grund im Protokoll. Die Sicherung schätzt vorab, ob „Alles“ auf die Sicherungsplatte passt.
+- **Einmal auf dem Heimserver ausführen:** `bash /opt/hauskern/helfer-aktualisieren.sh` – erneuert den NAS-Helfer (Freigaben-Neustart statt Neuladen, die leere Freigabe „nas“ verschwindet) und installiert die Werkzeuge für PDF- und iPhone-Foto-Vorschauen.
+
+## Neu in Version 8.19.1: „Bestehende Daten“ werden auch bei NTFS-Platten erkannt 🗄
+
+- Hatte eine frisch angeschlossene Datenplatte (z. B. NTFS) schon Inhalt, fehlte der Bereich „Bestehende Daten“ samt Freigabe und Regal. Jetzt wird der Inhalt nach dem Einbinden geprüft; bereits eingerichtete NAS holen das beim Start von selbst nach.
+
+## Neu in Version 8.19.0: Nur noch ein Hauskern – und ein aufgeräumter Download-Ordner 🧹
+
+- **Zweiter Start am PC:** Läuft Hauskern schon, kommt einfach das vorhandene Fenster nach vorn (auch aus dem Infobereich). Es entsteht kein zweites Hauskern mehr.
+- **Startmenü:** Unter Windows legt Hauskern sich selbst als „Hauskern“ ins Startmenü.
+- **Alte Update-Pakete:** Ältere `Hauskern-Familie-…zip` und `Consumer-Hauskern-…zip` im Download-Ordner wandern kurz nach dem Start in den **Papierkorb**. Das neueste Paket je Variante bleibt, andere Dateien werden nicht angefasst. Die Sicherungen für „Zurück zur alten Version“ liegen woanders und bleiben.
+
+## Neu in Version 8.18.0: Look „E · Apfel“ 🍏 und eine Leiste, die nicht mehr im Weg ist
+
+- Neuer Look **„E · Apfel“** für das Handy (⚙ → 🎨 Aussehen): große Überschrift, Personen als Liste, farbige
+  Szenen-Kacheln, Milchglas-Leiste. Dein bisheriger Look bleibt, bis du selbst umschaltest.
+- **Leiste unten behoben:** Das Ende der Seite (z. B. die **Diagnose**) lag teilweise dahinter. Jetzt ist darunter
+  Platz, und beim Runterscrollen blendet sich die Leiste aus (beim Hochscrollen kommt sie wieder).
+
+## Neu in Version 8.17.0: Dein Regal 🗄
+
+- Neue Seite **„Dein Regal“** (`http://<Heimserver>:8770/regal`, am Handy unter System): die Datenplatte im Browser
+  durchstöbern. Bereiche und sortierte Ordner stehen als Fächer im Regal.
+- Dateien suchen, ansehen (Fotos, PDF, Videos), herunterladen und in beschreibbare Bereiche hochladen, Ordner anlegen.
+- Dazu auf einen Blick: **Alles gesichert?** und der **Puls des Servers**.
+- Vorsichtig gebaut: **nur für Admins**, kein Löschen, Umbenennen oder Überschreiben; „Nur lesen“-Bereiche bleiben
+  unangetastet. Braucht eine eingerichtete Datenplatte (Speicher & NAS).
+
 ## Neu in Version 8.16.1: Verbindet sich nach einem Neustart selbst wieder 🔌
 
 - War die FRITZ!Box (oder der Router) beim Start noch nicht erreichbar – etwa nach einem Neustart oder

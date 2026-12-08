@@ -177,7 +177,7 @@ class WebServer:
             def _authed(self):
                 return self._user() is not None
 
-            def _send_file(self, path, ctype):
+            def _send_file(self, path, ctype, extra=None):
                 """Datei streamen – mit Range (iPhone/Safari spielt Videos nur so ab)."""
                 size = os.path.getsize(path)
                 start, end = 0, size - 1
@@ -202,6 +202,8 @@ class WebServer:
                 if partial:
                     self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
                 self.send_header("Cache-Control", "private, max-age=3600")
+                for k, v in (extra or {}).items():
+                    self.send_header(k, v)
                 self.end_headers()
                 with open(path, "rb") as f:
                     f.seek(start)
@@ -305,6 +307,9 @@ class WebServer:
                     return
                 u = urlparse(self.path)
                 import nasweb
+                import regal
+                if (u.path.startswith("/regal") or u.path.startswith("/api/regal/")) and regal.handle_get(self, srv, u.path):
+                    return
                 if (u.path.startswith("/nas") or u.path.startswith("/api/nas/")) and nasweb.handle_get(self, srv, u.path):
                     return
                 if u.path in ("/", "/index.html"):
@@ -441,6 +446,28 @@ class WebServer:
                     if not self._need("power"):
                         return
                     return self._send(200, srv.api.web_power())
+                if u.path == "/api/hausgeist" and hasattr(srv.api, "hausgeist_text"):
+                    if not self._need("home"):
+                        return
+                    return self._send(200, srv.api.hausgeist_text())
+                if u.path in ("/api/inet", "/api/inet.csv") and hasattr(srv.api, "web_inet"):
+                    if not self._need("net"):
+                        return
+                    if u.path == "/api/inet.csv":
+                        body = srv.api.web_inet_csv().encode("utf-8")
+                        self.send_response(200)
+                        self.send_header("Content-Type", "text/csv; charset=utf-8")
+                        self.send_header("Content-Disposition", "attachment; filename=internet-protokoll.csv")
+                        self.send_header("Content-Length", str(len(body)))
+                        self.end_headers()
+                        self.wfile.write(body)
+                        return
+                    days = 30
+                    try:
+                        days = max(1, min(365, int(parse_qs(u.query).get("tage", ["30"])[0])))
+                    except ValueError:
+                        pass
+                    return self._send(200, srv.api.web_inet(days))
                 if u.path == "/api/history":
                     if not self._need("history"):
                         return
@@ -475,10 +502,22 @@ class WebServer:
                 u = urlparse(self.path)
                 if self.headers.get("Origin") and urlparse(self.headers["Origin"]).netloc != self.headers.get("Host"):
                     return self._send(403, {"error": "Herkunft abgelehnt"})
+                if u.path.startswith("/api/regal/"):
+                    import regal
+                    if regal.handle_post(self, srv, u.path):
+                        return
                 if u.path.startswith("/api/nas/"):
                     import nasweb
                     if nasweb.handle_post(self, srv, u.path):
                         return
+                if u.path == "/api/zaehler":
+                    usr = self._need("power")
+                    if not usr:
+                        return
+                    if not hasattr(srv.api, "zaehler_save"):
+                        return self._send(404, {"error": "Nicht verfügbar"})
+                    ok, msg = _call(srv.api.zaehler_save, self._body(), usr)
+                    return self._send(200 if ok else 400, {"ok": ok, "msg": msg, "error": None if ok else msg})
                 if u.path == "/api/login":
                     ip = self._client()
                     f = srv._fails.get(ip, [0, 0.0])
@@ -779,7 +818,7 @@ label.b{background:var(--card2);color:var(--fg);border-radius:11px;padding:9px 1
 #pv .top,#gv .top{position:sticky;top:0;background:rgba(17,19,24,.95);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);padding:calc(env(safe-area-inset-top) + 10px) 14px 10px;z-index:2;border-bottom:1px solid var(--card);display:flex;align-items:center;justify-content:space-between}
 .pc{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:12px 0}.pc .t{min-height:0}
 .mb{display:flex;align-items:flex-end;gap:4px;height:150px;margin:8px 0 4px}.mb div{flex:1;display:flex;flex-direction:column;justify-content:flex-end;align-items:center;height:100%;font-size:9px;color:var(--mut)}.mb i{display:block;width:100%;background:var(--acc);border-radius:4px 4px 0 0;min-height:1px}.mb .cur i{background:var(--amb)}
-.dv{background:var(--card);border-radius:14px;padding:12px 14px;margin:8px 0}.dv .r{display:flex;justify-content:space-between;gap:8px;font-size:13px;color:var(--mut);margin-top:3px}
+.dv{background:var(--card);border-radius:14px;padding:12px 14px;margin:8px 0}.zn{padding:10px 12px;border-radius:12px;background:var(--card2);font-size:14px;line-height:1.4}.zn.ok{background:rgba(60,170,90,.16)}.zn.warn{background:rgba(240,150,40,.18)}.zn small{color:var(--mut)}.dv input{width:100%;font-size:16px;padding:10px;border-radius:10px;border:1px solid var(--card2);background:var(--bg);color:var(--fg);margin:3px 0 8px;box-sizing:border-box}.dv details summary{cursor:pointer;padding:4px 0}.dv .r{display:flex;justify-content:space-between;gap:8px;font-size:13px;color:var(--mut);margin-top:3px}
 .qrb{background:#fff;border-radius:22px;padding:14px;width:min(78vw,320px);margin:16px auto}.qrb svg{width:100%;height:auto;display:block}
 .gk{text-align:center;margin:6px 0}.gk .l{font-size:13px;color:var(--mut)}.gk .v{font-size:20px;font-weight:600;word-break:break-all}
 @media print{body>*:not(#gv){display:none!important}#gv{position:static;display:block!important;background:#fff;color:#000}#gv .top,#gv .np{display:none!important}#gv .gk .l{color:#444}.qrb{border:2px solid #000}}
@@ -873,7 +912,7 @@ button.b.acc{background:linear-gradient(135deg,#5b9bff,#3d7ef0);box-shadow:0 6px
   <div id="ptz"></div></div></div>
 <div id="hv"><div class="top"><div style="display:flex;align-items:center;justify-content:space-between"><b style="font-size:19px">📈 Verlauf</b><button class="b" onclick="closeHist()">Fertig</button></div>
 <select id="hsrc" onchange="loadHist(this.value,H.range)"></select><div class="seg" id="hrg"></div></div><div style="padding:0 12px calc(env(safe-area-inset-bottom) + 24px)" id="hbody"></div></div>
-<div id="pv"><div class="top"><b style="font-size:19px">⚡ Stromkosten</b><button class="b" onclick="closeOv('pv')">Fertig</button></div><div style="padding:0 14px calc(env(safe-area-inset-bottom) + 24px)" id="pbody"></div></div>
+<div id="pv"><div class="top"><b style="font-size:19px" id="pvt">⚡ Stromkosten</b><button class="b" onclick="closeOv('pv')">Fertig</button></div><div style="padding:0 14px calc(env(safe-area-inset-bottom) + 24px)" id="pbody"></div></div>
 <div id="gv"><div class="top"><b style="font-size:19px">📶 Gast-WLAN</b><button class="b" onclick="closeOv('gv')">Fertig</button></div><div style="padding:0 14px calc(env(safe-area-inset-bottom) + 24px)" id="gbody"></div></div>
 <div id="cv"><div class="top" style="position:sticky;top:0;background:rgba(17,19,24,.95);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);padding:calc(env(safe-area-inset-top) + 10px) 14px 10px;z-index:2;border-bottom:1px solid var(--card)">
 <div style="display:flex;align-items:center;justify-content:space-between"><b style="font-size:19px">🧮 Druckkosten</b><button class="b" onclick="closeCalc()">Fertig</button></div>
@@ -890,7 +929,7 @@ async function api(path,body){const r=await fetch(path,body?{method:"POST",heade
 let TFA_PIN="";
 async function login(){const step2=!!TFA_PIN,pin=step2?TFA_PIN:$("#pin").value,code=step2?$("#tfa").value.trim():"";$("#lerr").textContent="";
  const r=await fetch("/api/login",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(step2?{pin,code}:{pin}),credentials:"same-origin"});
- if(r.ok){if(/weiter=nas/.test(location.search)){location.href="/nas";return}tfaReset();$("#login").style.display="none";$("#app").style.display="block";load();return}
+ if(r.ok){if(/weiter=nas/.test(location.search)){location.href="/nas";return}if(/weiter=regal/.test(location.search)){location.href="/regal";return}tfaReset();$("#login").style.display="none";$("#app").style.display="block";load();return}
  const j=await r.json().catch(()=>({}));
  if(j.need_code){TFA_PIN=pin;$("#pin").style.display="none";$("#tfa").style.display="";$("#tfab").style.display="";
   $("#lhint").textContent="🔐 Code aus deiner Authenticator-App – oder einer deiner Notfallcodes";$("#tfa").value="";setTimeout(()=>$("#tfa").focus(),100);
@@ -949,13 +988,14 @@ function render(){let h=hero()+stats();
  if(S.vacation&&S.vacation.active&&R("smart")>=1)h+=`<div class="vacb" ${R("smart")>=2?`onclick="openSec('vacation')"`:""}>🏖 Urlaubsmodus ${esc(S.vacation.text.replace(/^an ?/,""))||"an"}</div>`;
  $("#bh").style.display="none";$("#bc").style.display=R("calc")?"":"none";$("#bs").style.display="none";$("#bnv").style.display=R("history")?"":"none";
  $("#bu").innerHTML="👤"+(S.me&&S.me.name&&S.me.name!="Hauptnutzer"?'<span class="un"> '+esc(S.me.name.length>7?S.me.name.slice(0,6)+"…":S.me.name)+"</span>":"");
- const W=S.weather;if(W){const c=W.current;h+=`<div class="t wide" style="margin-top:12px;display:flex;gap:14px;align-items:center;flex-wrap:wrap"><div style="font-size:44px;line-height:1">${W.emoji}</div>
+ const W=S.weather;if(W){const c=W.current;h+=`<div class="t wide wx" style="margin-top:12px;display:flex;gap:14px;align-items:center;flex-wrap:wrap"><div style="font-size:44px;line-height:1">${W.emoji}</div>
   <div style="flex:1;min-width:150px"><div class="big" style="margin:0;font-size:30px">${Math.round(c.temp)}°</div><div class="n" style="padding:0">${esc(W.text)}</div><div class="s">${esc(W.place)}${W.sub?" · "+esc(W.sub):""}</div>${W.warn?`<div class="s" style="color:${W.warn_color||"var(--amb)"};font-weight:600">${esc(W.warn)}</div>`:""}</div>
   <div style="display:flex;gap:10px;width:100%;justify-content:space-between">${W.days.map(d=>`<div style="text-align:center;font-size:12px;flex:1"><div class="s" style="margin:0">${esc(d.label)}</div><div style="font-size:20px">${d.emoji}</div><b>${Math.round(d.max)}°</b> <span class="s">${Math.round(d.min)}°</span>${d.prob>=30?`<div style="color:#5ab0ff">💧${d.prob}%</div>`:""}</div>`).join("")}</div></div>`}
  h+=sec("Personen",S.persons.map(p=>`<div class="t ${p.home?"on":""}">${IB(p.item?"key":(p.home?"home":"user"))}<div class="n">${esc(p.name)}</div><div class="s">${p.home?"seit "+esc(p.since):(p.item?"weg seit ":"unterwegs seit ")+esc(p.since)}</div><div class="big" style="color:${p.home?"var(--ok)":"var(--mut)"}">${p.home?(p.item?"✔ da":"🏠 zu Hause"):(p.item?"weg":"unterwegs")}</div></div>`).join("")+(S.vacation&&R("smart")>=1?vacTile(S.vacation):""));
+ const AL=S.alltag||{};const alt=(AL.muell?`<div class="t ${AL.muell.tage<=1?"on":""}"><div class="n">🗑️ Müllabfuhr</div><div class="s">${esc(AL.muell.wann)}</div><div class="big" style="font-size:16px">${esc(AL.muell.was.join(", "))}</div>${AL.muell.tage==1?'<div class="s" style="color:var(--amb)">heute Abend rausstellen</div>':""}</div>`:"")+(AL.hausgeist?`<div class="t" onclick="openGeist()" style="cursor:pointer"><div class="n">👻 Hausgeist</div><div class="s">Was war heute los?</div><div class="big" style="font-size:16px">erzählen lassen ›</div></div>`:"");
  if(S.agenda&&S.agenda.length){let a="",ld=null;for(const e of S.agenda){if(e.day!==ld){a+=`<div class="day">${esc(e.day)}</div>`;ld=e.day}
   a+=`<div class="ag"><span class="c" style="background:${esc(e.color||"#4f8ff7")}"></span><span class="tm">${esc(e.time)}</span><span>${esc(e.title)}</span></div>`}
-  h+=sec("Termine",`<div class="t wide">${a}</div>`)}
+  h+=sec("Termine",`<div class="t wide">${a}</div>`+alt)}else if(alt)h+=sec("Termine",alt);
  if(S.lists&&R("lists")){h+=sec("Listen",["einkauf","aufgaben"].filter(k=>S.lists[k]).map(k=>{const L=S.lists[k];return `<div class="t" onclick="openList('${k}')" style="cursor:pointer"><div class="n">${L.icon} ${esc(L.name)}</div><div class="big" style="font-size:18px">${L.open?L.open+" offen":"alles erledigt 👍"}</div><div class="s">${esc(L.top.join(" · "))}${L.open>L.top.length?" …":""}</div></div>`}).join(""))}
  if(S.plugins&&S.plugins.length){h+=sec("Erweiterungen",S.plugins.map(t=>`<div class="t" ${t.tap&&R("smart")>=2?`onclick="act({key:'${t.key}',action:'tap'})" style="cursor:pointer"`:""}><div class="n">${esc(t.icon)} ${esc(t.title)}</div><div class="big" style="font-size:17px;${t.color?"color:"+esc(t.color):""}">${esc(t.value)}</div>${t.sub?`<div class="s">${esc(t.sub)}${t.tap?" ›":""}</div>`:(t.tap?'<div class="s">antippen ›</div>':"")}</div>`).join(""))}
  if(S.calls){const C=S.calls;h+=sec("Telefon",`<div class="t" onclick="openCalls()" style="cursor:pointer"><div class="n">📞 Anrufe</div><div class="s" style="${C.missed_today?"color:var(--bad)":""}">${C.missed_today?C.missed_today+" verpasst heute":"heute nichts verpasst"}</div>${C.last?`<div class="big" style="font-size:15px">${C.last.icon} ${esc(C.last.who)}</div><div class="s">${esc(C.last.when)} ›</div>`:`<div class="s">${C.error?"⚠ Anrufliste nicht lesbar ›":"noch keine Anrufe"}</div>`}</div>`)}
@@ -981,7 +1021,7 @@ function render(){let h=hero()+stats();
   const lv=d.level!=null&&d.power==null;
   return `<div class="t ${d.on?"on":""}">${d.switchable?`<button class="sw ${d.on?"on":""}" onclick="act({key:'${d.key}',action:'toggle'},'${esc(d.name)} ${d.on?"aus":"an"}')"></button>`:""}${IB(lv?"light":(d.power!=null?"plug":"bolt"))}<div class="n">${esc(d.name)}</div><div class="s">${d.switchable?(d.on?"An":"Aus"):esc(d.kind)}${d.vendor?" · "+esc(d.vendor):""}${d.energy!=null?" · "+fmt(d.energy)+" kWh":""}</div>
   ${lv?`<div class="row" style="justify-content:space-between"><span class="big" style="margin:0;color:${d.on?"var(--amb)":"var(--mut)"}">${d.on?d.level+" %":"aus"}</span><span><button class="b" onclick="act({key:'${d.key}',action:'level',value:${Math.max(0,(d.on?d.level:0)-10)}})">−</button> <button class="b" onclick="act({key:'${d.key}',action:'level',value:${Math.min(100,(d.on?d.level:0)+10)}})">+</button></span></div>`:`<div class="big" style="color:${d.power>0.5?"var(--amb)":"var(--fg)"}">${d.power!=null?fmt(d.power)+" W":(d.temp!=null?fmt(d.temp)+" °C":"")}</div>`}</div>`}).join(""));
- const n=S.net||{};h+=sec("Netzwerk",`<div class="t"><div class="n">Internet</div><div class="s">${n.online?"Online":"Offline"}</div><div class="big" style="font-size:16px">↓ ${esc(n.down||"–")}<br>↑ ${esc(n.up||"–")}</div></div>
+ const n=S.net||{};h+=sec("Netzwerk",`<div class="t" onclick="openInet()" style="cursor:pointer"><div class="n">Internet</div><div class="s">${n.online?"Online":"Offline"}</div><div class="big" style="font-size:16px">↓ ${esc(n.down||"–")}<br>↑ ${esc(n.up||"–")}</div><div class="s">📋 Protokoll ›</div></div>
   <div class="t"><div class="n">Geräte</div><div class="s">im Heimnetz</div><div class="big">${n.hosts??"–"} online</div></div>`+(S.guest?guestTile(S.guest):"")+(S.devices||[]).map(d=>{const off=(d.children||[]).filter(k=>!k.online).map(k=>k.name);return `<div class="t ${d.online?"on":""}"><div class="n">${esc(d.name)}</div><div class="s">${esc(d.category||"Gerät")}</div><div class="big" style="font-size:16px;color:${d.online?"var(--ok)":"var(--mut)"}">${d.online?"● online":"○ offline"}</div>${(d.children||[]).length||(d.radio||[]).length?`<div class="s" style="${off.length?"color:var(--amb)":""}">${esc(off.length?"⚠ offline: "+off.join(", "):d.sub)}</div>`:""}</div>`}).join("")+(S.wol||[]).map(w=>`<div class="t ${w.online?"on":""}"><div class="n">${esc(w.name)}</div><div class="s">Wake-on-LAN</div>${w.online?'<div class="big" style="color:var(--ok)">● an</div>':(w.busy?'<div class="big" style="color:var(--amb);font-size:16px">weckt …</div>':`<div class="row"><button class="b acc" onclick="act({key:'${w.key}',action:'wake'})">⏻ Aufwecken</button></div>`)}</div>`).join("")+S.wlan.map(w=>`<div class="t ${w.enabled?"on":""}"><button class="sw ${w.enabled?"on":""}" onclick="if(confirm('WLAN ${esc(w.ssid)} (${esc(w.band)}) ${w.enabled?"ausschalten":"einschalten"}?'))act({key:'${w.key}',action:'wlan',value:${!w.enabled}})"></button><div class="n">${esc(w.ssid)}</div><div class="s">${esc(w.box?w.box+" · ":"")}${esc(w.band)}</div><div class="big" style="font-size:16px">${w.clients??"–"} Geräte</div></div>`).join(""));
  $("#main").innerHTML=h||'<p class="s" style="padding:20px">Noch keine Daten – läuft Hauskern auf dem PC?</p>';renderDiag();refreshCams();if(RMK&&document.activeElement!==$("#rmch"))renderRemote()}
 let H={id:"",range:0};
@@ -1044,18 +1084,51 @@ const eur=v=>(Math.round(v*100)/100).toLocaleString("de-DE",{minimumFractionDigi
 function ceur(v,d=2){return v==null?"–":(+v).toLocaleString("de-DE",{minimumFractionDigits:d,maximumFractionDigits:d})+" €"}
 function kwh(v,d=1){return v==null?"–":(+v).toLocaleString("de-DE",{minimumFractionDigits:d,maximumFractionDigits:d})+" kWh"}
 function closeOv(id){$("#"+id).style.display="none";document.body.style.overflow=""}
-async function openPower(){$("#pv").style.display="block";document.body.style.overflow="hidden";$("#pbody").innerHTML='<p class="s" style="padding:20px 0">lädt …</p>';
+async function openPower(){$("#pvt").textContent="⚡ Stromkosten";$("#pv").style.display="block";document.body.style.overflow="hidden";$("#pbody").innerHTML='<p class="s" style="padding:20px 0">lädt …</p>';
  const P=await (await api("/api/power")).json();if(!P.ready){$("#pbody").innerHTML='<p class="s" style="padding:20px 0">Die Auswertung läuft noch – bitte gleich nochmal öffnen.</p>';return}
  const t=P.total,mx=Math.max(0.5,...P.months.map(m=>m.eur||0));
- let h=`<div class="pc"><div class="t"><div class="n">${esc(t.cur_name)}</div><div class="s">bisher · Tag ${t.day}/${t.days}</div><div class="big" style="font-size:22px">${ceur(t.month_eur)}</div><div class="s">${kwh(t.month_kwh)}</div></div>
+ let h=zCard(P);h+=`<div class="pc"><div class="t"><div class="n">${esc(t.cur_name)}</div><div class="s">bisher · Tag ${t.day}/${t.days}</div><div class="big" style="font-size:22px">${ceur(t.month_eur)}</div><div class="s">${kwh(t.month_kwh)}</div></div>
  <div class="t"><div class="n">Hochrechnung</div><div class="s" style="${t.over_budget?"color:var(--bad)":""}">${t.budget_eur?(t.over_budget?"⚠ über Budget "+ceur(t.budget_eur,0):"✓ Budget "+ceur(t.budget_eur,0)):"ganzer Monat"}</div><div class="big" style="font-size:22px;color:var(--amb)">≈ ${ceur(t.prog_eur,0)}</div><div class="s">≈ ${kwh(t.prog_kwh,0)}</div></div>
  <div class="t"><div class="n">${esc(t.prev_name)}</div><div class="s">letzter Monat</div><div class="big" style="font-size:22px">${ceur(t.prev_eur)}</div><div class="s">${kwh(t.prev_kwh)}</div></div>
- <div class="t"><div class="n">12 Monate</div><div class="s">${t.standby_eur_year>=1?"Grundlast ≈ "+ceur(t.standby_eur_year,0)+"/Jahr":"alle Messsteckdosen"}</div><div class="big" style="font-size:22px">${ceur(t.year_eur,0)}</div><div class="s">${kwh(t.year_kwh,0)}</div></div></div>
+ <div class="t"><div class="n">12 Monate</div><div class="s">${t.standby_eur_year>=1?"Grundlast ≈ "+ceur(t.standby_eur_year,0)+"/Jahr":(t.house?"ganzes Haus":"alle Messsteckdosen")}</div><div class="big" style="font-size:22px">${ceur(t.year_eur,0)}</div><div class="s">${kwh(t.year_kwh,0)}</div></div></div>
  <div class="s">Kosten pro Monat · ${(+P.price_ct).toLocaleString("de-DE")} ct/kWh</div><div class="mb">${P.months.map((m,i)=>`<div class="${i==P.months.length-1?"cur":""}"><span>${m.eur?Math.round(m.eur):""}</span><i style="height:${Math.round((m.eur||0)/mx*120)}px"></i>${esc(m.m)}</div>`).join("")}</div>`;
  h+=P.devices.map(d=>`<div class="dv"><div style="display:flex;justify-content:space-between"><b>${esc(d.name)}</b><span style="color:var(--amb)">${d.now_w==null?"":fmt(d.now_w)+" W"}</span></div>
  <div class="r"><span>Monat bisher</span><span>${kwh(d.month_kwh)} · ${ceur(d.month_eur)}</span></div><div class="r"><span>Hochrechnung</span><span>≈ ${ceur(d.prog_eur)}</span></div><div class="r"><span>Vormonat</span><span>${ceur(d.prev_eur)}</span></div>
  <div class="r"><span>Trend</span><span style="${d.warn?"color:var(--bad)":""}">${esc(d.trend)}</span></div>${d.standby_w!=null?`<div class="r"><span>Grundlast</span><span>${fmt(d.standby_w)} W · ${ceur(d.standby_eur_year)}/Jahr</span></div>`:""}</div>`).join("");
  $("#pbody").innerHTML=h}
+async function openGeist(){$("#pvt").textContent="👻 Hausgeist";$("#pv").style.display="block";document.body.style.overflow="hidden";$("#pbody").innerHTML='<p class="s" style="padding:20px 0">Der Hausgeist überlegt … 👻</p>';
+ try{const r=await (await api("/api/hausgeist")).json();$("#pbody").innerHTML=`<div class="dv" style="margin-top:12px;white-space:pre-line;font-size:15px;line-height:1.5">${esc(r.text)}</div><p class="s">${r.ki?"🧠 erzählt von deiner lokalen KI":"Sachlich aus dem Logbuch – mit lokaler KI (⚙ → Alltag & Hausgeist) erzählt er lockerer."}</p>`}catch(e){$("#pbody").innerHTML='<p class="s">Gerade nicht verfügbar.</p>'}}
+async function openInet(days){days=days||30;$("#pvt").textContent="🌐 Internet-Protokoll";$("#pv").style.display="block";document.body.style.overflow="hidden";$("#pbody").innerHTML='<p class="s" style="padding:20px 0">lädt …</p>';
+ let I;try{I=await (await api("/api/inet?tage="+days)).json()}catch(e){$("#pbody").innerHTML='<p class="s">Nicht verfügbar.</p>';return}
+ const ico={abbruch:"⚠️",neu:"🔄",ip:"🔢",langsam:"🐢"};
+ let h=`<div class="s" style="margin:10px 0">${[7,30,90].map(d=>`<button class="b ${d==days?"acc":""}" style="margin-right:6px" onclick="openInet(${d})">${d} Tage</button>`).join("")}</div>
+ <div class="pc"><div class="t"><div class="n">Abbrüche</div><div class="s">letzte ${days} Tage</div><div class="big" style="font-size:22px;${I.abbrueche?"color:var(--bad)":""}">${I.abbrueche}</div><div class="s">zusammen ${esc(I.offline_text)}</div></div>
+ <div class="t"><div class="n">Verfügbar</div><div class="s">Zeit mit Internet</div><div class="big" style="font-size:22px">${String(I.verfuegbar_pct).replace(".",",")} %</div><div class="s">${I.neu} Neuverbindungen</div></div>
+ <div class="t"><div class="n">Leitung ↓</div><div class="s">Synchronisation</div><div class="big" style="font-size:18px">${esc(I.sync_avg)}</div><div class="s">min. ${esc(I.sync_min)} · max. ${esc(I.sync_max)}</div></div>
+ <div class="t"><div class="n">Leitung ↑</div><div class="s">Synchronisation</div><div class="big" style="font-size:18px">${esc(I.up_avg)}</div><div class="s">${I.ip} × neue IP</div></div></div>
+ <a class="b" style="display:block;text-align:center;margin:10px 0;text-decoration:none" href="/api/inet.csv" download>⬇ Als Tabelle (CSV) für den Anbieter</a>`;
+ h+=I.events.length?I.events.map(e=>`<div class="dv"><div style="display:flex;justify-content:space-between;gap:8px"><b>${ico[e.kind]||"•"} ${esc(e.text)}</b></div><div class="r"><span>${new Date(e.ts*1000).toLocaleString("de-DE",{day:"2-digit",month:"2-digit",year:"2-digit",hour:"2-digit",minute:"2-digit"})}</span></div></div>`).join(""):`<p class="s">Keine Auffälligkeiten – die Leitung läuft rund 👍<br>Hauskern schreibt ab jetzt jeden Abbruch und jede Neuverbindung mit.</p>`;
+ $("#pbody").innerHTML=h}
+function zCard(P){const z=P.zaehler;if(!z)return"";const n=v=>v==null?"–":Number(v).toLocaleString("de-DE",{maximumFractionDigits:1}),c=z.check,se=z.settings||{},adm=!!(S.me&&S.me.admin);
+ let h=`<div class="dv" style="margin-top:10px"><div style="display:flex;justify-content:space-between;align-items:center"><b>📟 Stromzähler</b><span class="s" style="color:${z.present?"var(--ok,#2e7d32)":"var(--bad)"}">${z.present?"● verbunden":"○ keine Verbindung"}</span></div>
+ <div class="big" style="font-size:24px;margin:6px 0 2px">${n(z.reading)} <small>kWh</small></div><div class="s">Zählerstand${z.offset?" (an deine Ablesung angeglichen)":""} · jetzt ${n(z.power_w)} W</div>`;
+ if(z.grundlast!=null)h+=`<div class="r"><span>Grundlast (läuft immer)</span><span>${n(z.grundlast)} W${z.grundlast_vorher!=null?` · vor 4 Wochen ${n(z.grundlast_vorher)} W`:""}</span></div>`;
+ h+=`<div class="r"><span>Verbindungsabbrüche (30 Tage)</span><span>${z.abbrueche_30?z.abbrueche_30+"× · "+z.abbrueche_min+" Min.":"keine 👍"}</span></div>`;
+ if(c&&c.ready){const g=c.diff_eur>=0;h+=`<div class="zn ${g?"ok":"warn"}" style="margin-top:10px">${g?"💶 Voraussichtlich <b>Guthaben</b> ca. ":"⚠️ Voraussichtlich <b>Nachzahlung</b> ca. "}<b>${ceur(Math.abs(c.diff_eur),0)}</b> bis ${new Date(c.end).toLocaleDateString("de-DE")}<br><small>Hochrechnung ${n(c.year_kwh)} kWh/Jahr · Kosten ≈ ${ceur(c.cost_eur,0)} · gezahlt ${ceur(c.paid_eur,0)} · passender Abschlag ≈ ${ceur(c.fit_abschlag,0)}/Monat${c.uncertain?" · noch unsicher (wenige Wochen)":""}</small></div>`}
+ else if(c&&!c.ready)h+=`<div class="zn" style="margin-top:10px">${esc(c.msg)}</div>`;
+ else h+=`<div class="zn" style="margin-top:10px">💶 <b>Abschlag-Check:</b> Trag Abschlag, Preise und den Zählerstand zu Beginn deines Abrechnungsjahres ein – dann sagt Hauskern dir vorher, ob eine Nachzahlung oder ein Guthaben kommt.</div>`;
+ if(z.ablesungen&&z.ablesungen.length)h+=`<details style="margin-top:8px"><summary class="s">Ablesungen (${z.ablesungen.length})</summary>${z.ablesungen.map(a=>`<div class="r"><span>${new Date(a.ts*1000).toLocaleDateString("de-DE")} ${a.quelle=="hand"?"✍️":"🤖"} ${esc(a.notiz||"")}</span><span>${n(a.kwh)} kWh</span></div>`).join("")}</details>`;
+ if(adm)h+=`<details style="margin-top:8px"><summary class="s">✏️ Ablesen & Abschlag einstellen</summary>
+  <label class="s">Zählerstand jetzt vom Zähler abgelesen (kWh)</label><input id="zA" inputmode="decimal" placeholder="z. B. ${n(z.reading)}"><button class="b" style="margin-top:6px" onclick="zSave({ablesung:$('#zA').value,notiz:'abgelesen'})">Ablesung speichern</button>
+  <label class="s" style="margin-top:10px;display:block">Monatlicher Abschlag (€)</label><input id="zB" inputmode="decimal" value="${se.abschlag_eur||""}">
+  <label class="s">Arbeitspreis (ct/kWh)</label><input id="zP" inputmode="decimal" value="${P.price_ct||""}">
+  <label class="s">Grundpreis pro Monat (€)</label><input id="zG" inputmode="decimal" value="${se.grundpreis_eur||""}">
+  <label class="s">Beginn des Abrechnungsjahres</label><input id="zS" type="date" value="${esc(se.start||"")}">
+  <label class="s">Zählerstand zu Beginn (kWh, steht auf der letzten Rechnung)</label><input id="zK" inputmode="decimal" value="${se.start_kwh==null?"":se.start_kwh}">
+  <button class="b" style="margin-top:6px" onclick="zSave({abschlag_eur:$('#zB').value,price_ct:$('#zP').value,grundpreis_eur:$('#zG').value,start:$('#zS').value,start_kwh:$('#zK').value})">Speichern</button>
+  <div class="s" style="margin-top:6px">Werte stehen auf deiner letzten Stromrechnung. Die Messung des Auslesers ist nicht geeicht – zum Abrechnen zählt der echte Zähler.</div></details>`;
+ return h+`</div>`}
+async function zSave(v){const r=await api("/api/zaehler",v);let j={};try{j=await r.json()}catch(e){}toast(j.msg||j.error||"Fehler");if(r.ok)setTimeout(openPower,700)}
 function guestTile(g){const off=g.off_at?" · aus um "+new Date(g.off_at*1000).toLocaleTimeString("de-DE",{hour:"2-digit",minute:"2-digit"}):"";
  return `<div class="t ${g.enabled?"on":""}" onclick="if(!event.target.closest('.sw'))openGuest()" style="cursor:pointer"><button class="sw ${g.enabled?"on":""}" onclick="act({key:'guest:wlan',action:'guest',value:${!g.enabled}})"></button><div class="n">Gast-WLAN</div><div class="s">${esc(g.ssid)}${esc(off)}</div><div class="big" style="font-size:16px;${g.enabled?"color:var(--amb)":""}">${g.enabled?(g.clients==null?"an":g.clients+(g.clients==1?" Gast":" Gäste")):"aus"}</div><div class="s">▣ QR-Code zeigen ›</div></div>`}
 let gPw=false;
@@ -1217,16 +1290,17 @@ const LOOKPV={salbei:'<div class="pv2 sb"><i class="h" style="height:40px"></i><
  glas:'<div class="pv2 g"><i class="h" style="height:30px"></i><div class="r"><i></i><i></i></div><div class="r"><i></i><i class="h"></i></div></div>',
  klar:'<div class="pv2 k"><i class="h" style="height:30px"></i><div class="r"><i></i><i style="background:rgba(255,255,255,.55);box-shadow:none"></i></div><div class="r"><i></i><i></i></div></div>',
  bento:'<div class="pv2 b2"><i class="h" style="height:44px"></i><div class="r"><i class="x"></i><i class="y"></i></div><div class="r"><i></i><i style="background:#a8c7ff"></i></div></div>',
- cockpit:'<div class="pv2 c"><i class="h" style="height:30px"></i><div class="r"><i></i><i></i></div><i style="height:36px;background:linear-gradient(90deg,transparent,rgba(61,255,154,.25)),#0b1218"></i></div>'};
+ cockpit:'<div class="pv2 c"><i class="h" style="height:30px"></i><div class="r"><i></i><i></i></div><i style="height:36px;background:linear-gradient(90deg,transparent,rgba(61,255,154,.25)),#0b1218"></i></div>',
+ apfel:'<div class="pv2 a"><i class="t1" style="height:14px"></i><i class="h" style="height:38px"></i><i style="height:26px"></i><div class="r"><i class="x"></i><i class="y"></i></div></div>'};
 async function svLook(){const d=await aGet("/api/admin?s=look");const cur=curLook();
- const h=`<div class="hint">Jeder sucht sich seinen Look selbst aus – gilt auf all deinen Geräten. Am PC gibt es dieselben vier unter ⋯ Mehr → 🎨 Aussehen.</div><div class="lk">`+
+ const h=`<div class="hint">Jeder sucht sich seinen Look selbst aus – gilt auf all deinen Geräten. Am PC gibt es unter ⋯ Mehr → 🎨 Aussehen dieselben, außer „Apfel“.</div><div class="lk">`+
   (d.looks||[]).map(o=>`<div class="o ${o.id==cur?"on":""}" onclick="setLook('${o.id}')">${LOOKPV[o.id]||""}<b>${o.id==cur?"✓ ":""}${esc(o.title)}</b><small>${esc(o.sub)}</small></div>`).join("")+`</div>`;
  svShow("🎨 Aussehen",h,svLook)}
 async function setLook(v){hkLook(v);if(S&&S.me)S.me.look=v;SV.stack.pop();svLook();
  const j=await aPost("/api/admin",{s:"look",op:"set",values:{look:v}}).catch(()=>null);if(j&&j.msg)toast(j.msg)}
 async function svMenu(){SV.stack=[];let h="";
  h+=`<div class="li" onclick="svSection('siri')"><div class="tx"><div class="tt">🗣 Siri-Kurzbefehle</div><div class="su">„Hey Siri, Schreibtisch aus“ – einmal einrichten</div></div><div class="ch">›</div></div>`;
- h+=`<div class="li" onclick="svLook()"><div class="tx"><div class="tt">🎨 Aussehen</div><div class="su">${esc(({salbei:"Salbei & Pfirsich",glas:"A · Glas & Licht",klar:"B · Klar & ruhig",bento:"C · Bento bunt",cockpit:"D · Cockpit"})[curLook()]||"")} – such dir deinen Look aus</div></div><div class="ch">›</div></div>`;
+ h+=`<div class="li" onclick="svLook()"><div class="tx"><div class="tt">🎨 Aussehen</div><div class="su">${esc(({salbei:"Salbei & Pfirsich",glas:"A · Glas & Licht",klar:"B · Klar & ruhig",bento:"C · Bento bunt",cockpit:"D · Cockpit",apfel:"E · Apfel"})[curLook()]||"")} – such dir deinen Look aus</div></div><div class="ch">›</div></div>`;
  h+=`<div class="li" onclick="svSection('twofa')"><div class="tx"><div class="tt">🔐 Zwei-Faktor-Anmeldung</div><div class="su">${S.me&&S.me.tfa?"✅ an – Code aus der Authenticator-App":"Zusätzlich zur PIN ein Code vom Handy"}</div></div><div class="ch">›</div></div>`;
  h+=`<div class="li" onclick="svSection('bugreport')"><div class="tx"><div class="tt">🐞 Problem melden</div><div class="su">Etwas klappt nicht? Hier melden</div></div><div class="ch">›</div></div>`;
  if(R("automations")>=1){h+=`<div class="li" onclick="autoList()"><div class="tx"><div class="tt">🤖 Automationen</div><div class="su">Wenn … dann … – ansehen${R("automations")>=2?", anlegen und ändern":""}</div></div><div class="ch">›</div></div>`}
@@ -1373,10 +1447,16 @@ async function up3mf(inp){const f=inp.files[0];if(!f)return;toast("Lese "+f.name
   const d=await r.json();if(!r.ok){toast("⚠ "+(d.error||"Fehler"));return}
   cJob={name:d.name,qty:1,hours:d.hours,items:d.items.map(i=>({filament:i.filament,grams:i.grams})),labor_min:"",extras:"",margin:""};renderCalc();
   if(d.plates>1)toast(d.plates+" Druckplatten – alle eingerechnet")}catch(e){toast("⚠ Datei nicht lesbar")}inp.value=""}
-function healthTile(){const h=S.health;if(!h||R("system")<1)return"";const bad=h.problems.length;
+function healthTile(){const h=S.health;if(!h||R("system")<1)return"";const bad=h.problems.length,D=h.dienste||[],dn=D.filter(d=>!d.ok);
  const bk=h.backup_last?("💾 Sicherung "+(h.backup_ok?"":"⚠ ")+tShort(h.backup_last)):"💾 noch keine Sicherung";
  return `<div class="t wide"><div class="n">${h.pi?"🍓 "+esc(h.model||"Raspberry Pi"):"🖥 "+esc(h.model||"Heimserver")}</div><div class="s">${esc(h.storage)} · ${String(h.free_gb).replace(".",",")} GB frei${h.disk?" · SSD "+esc(h.disk):""}${h.temp!=null?" · "+String(h.temp).replace(".",",")+" °C":""} · läuft seit ${esc(h.uptime)}</div>
- ${bad?h.problems.map(p=>`<div class="s" style="color:var(--${p.level=="bad"?"bad":"amb"});margin-top:4px">${esc(p.title)}</div>`).join(""):`<div class="big" style="font-size:16px;color:var(--ok)">alles in Ordnung</div>`}<div class="s" style="margin-top:4px">${bk}</div></div>`}
+ ${bad||dn.length?h.problems.map(p=>`<div class="s" style="color:var(--${p.level=="bad"?"bad":"amb"});margin-top:4px">${esc(p.title)}</div>`).join("")+dn.map(d=>`<div class="s" style="color:var(--bad);margin-top:4px">${esc(d.icon)} ${esc(d.name)}: ${esc(d.info)}</div>`).join(""):`<div class="big" style="font-size:16px;color:var(--ok)">alles in Ordnung</div>`}${D.length?`<details style="margin-top:6px"><summary class="s">🩺 Dienste: ${D.length-dn.length} von ${D.length} ok</summary>${D.map(d=>`<div class="s" style="margin-top:3px;${d.ok?(d.warn?"color:var(--amb)":""):"color:var(--bad)"}">${d.ok?"✅":"⚠️"} ${esc(d.icon)} ${esc(d.name)} · ${esc(d.info)}</div>`).join("")}</details>`:""}<div class="s" style="margin-top:4px">${bk}</div></div>`}
+function paperTile(){const p=S.paperless;if(!p)return"";const base=location.protocol+"//"+location.hostname+":"+p.port;
+ if(!p.ok)return `<div class="t wide"><div class="n">🧾 Dokumente</div><div class="s" style="color:var(--amb)">${esc(p.error)}</div></div>`;
+ return `<div class="t wide"><div class="n">🧾 Dokumente <span class="s">· Paperless</span></div><div class="big" style="font-size:18px">${p.total??"–"} Dokumente${p.inbox?` · <span style="color:var(--amb)">${p.inbox} im Posteingang</span>`:""}</div>${p.neu.length?`<div class="s">Neu: ${esc(p.neu.join(" · "))}</div>`:""}
+ <form onsubmit="event.preventDefault();const q=this.q.value.trim();window.open('${base}/documents?query='+encodeURIComponent(q),'_blank')" style="display:flex;gap:6px;margin-top:8px"><input name="q" placeholder="Suchen, z. B. Mietvertrag" style="flex:1;min-width:0;padding:9px 12px;border-radius:12px;border:1px solid var(--card2);background:var(--bg);color:var(--fg);font-size:15px"><button class="b">🔍</button></form>
+ <a class="s" href="${base}" target="_blank" rel="noopener" style="display:inline-block;margin-top:6px;color:inherit">Paperless öffnen ›</a></div>`}
+function regalTile(){if(!S.me||!S.me.admin||!S.nas)return"";return `<a class="t wide" href="/regal" style="display:block;color:inherit;text-decoration:none"><div class="n">🗄 Dein Regal</div><div class="s">Dateien auf der Datenplatte ansehen, suchen und ablegen</div><div class="big" style="font-size:16px">öffnen ›</div></a>`}
 function nasTile(){const n=S.nas;if(!n||R("nas")<1)return"";const col={gut:"ok",beobachten:"amb",kritisch:"bad"}[n.worst]||"mut";
  const txt={gut:"alle Platten gesund",beobachten:"Hinweis zu einer Platte",kritisch:"⚠ eine Platte braucht Hilfe"}[n.worst]||"";
  const sub=n.configured?((n.free_text?n.free_text+" frei · ":"")+(n.running?"sichert gerade …":n.last_ts?"Sicherung "+(n.last_ok?"":"⚠ ")+tShort(n.last_ts):"noch keine Sicherung")):n.count+" Platte"+(n.count==1?"":"n")+" gefunden · noch nicht eingerichtet";
@@ -1384,7 +1464,7 @@ function nasTile(){const n=S.nas;if(!n||R("nas")<1)return"";const col={gut:"ok",
 function renderDiag(){checkNews();if(R("system")<1&&R("history")<1&&!S.me){$("#diag").innerHTML="";return}const d=S.diag||{};const c=d.summary;let t=`<div class="t wide"><div class="n">🩺 Diagnose${d.probe?" (Probelauf)":""}</div>`;
  t+=d.running?`<div class="s">läuft … ${esc(d.progress||"")}</div>`:(c?`<div class="s">zuletzt ${esc(d.time_text)}</div><div class="big" style="font-size:18px">${c.ok} ✅ · ${c.warn} ⚠️ · ${c.bad} ❌</div>`:`<div class="s">Prüft FRITZ!Box, Drucker, Kameras, Kalender, Push …</div>`);
  t+=`<div class="row"><button class="b acc" onclick="act({key:'sys:diag',action:'run'})" ${d.running?"disabled":""}>Jetzt prüfen</button>${c&&!d.running?`<button class="b" onclick="showDiag()">Details</button>`:""}</div><div id="dgl"></div></div>`;
- if(R("system")<1)t="";t=healthTile()+nasTile()+t;
+ if(R("system")<1)t="";t=healthTile()+regalTile()+(R("nas")>=1?paperTile():"")+nasTile()+t;
  t=`<div class="t wide" onclick="openLog()" style="cursor:pointer"><div class="n">📜 Logbuch</div><div class="s">Was passiert ist – wer kam und ging, Drucke, Internet, Schaltungen</div><div class="big" style="font-size:16px">Logbuch öffnen ›</div></div>`+t;
  if(R("history"))t=`<div class="t wide" onclick="openHist()"><div class="n">📈 Verlauf</div><div class="s">Internet, Heizung, Steckdosen und Ping als Diagramm</div><div class="big" style="font-size:16px">Diagramme ansehen ›</div></div>`+t;
  if(!$("#diag").dataset.open)$("#diag").innerHTML=sec("System",t)}
@@ -1401,6 +1481,8 @@ function openCam(k){const c=S.cams.find(x=>x.key===k);ovKey=k;$("#ovname").textC
  else p='<div class="s" style="text-align:center">Diese Kamera kann nicht geschwenkt werden</div>';
  $("#ptz").innerHTML=p;const img=$("#ovimg");const tick=()=>{const n=new Image();n.onload=()=>{if(n.naturalWidth)img.src=n.src};n.src="/api/cam?key="+encodeURIComponent(k)+"&t="+Date.now()};tick();clearInterval(camTimer);camTimer=setInterval(tick,1000)}
 function closeCam(){$("#ov").style.display="none";clearInterval(camTimer);ovKey=null}
+(()=>{let y0=0;addEventListener("scroll",()=>{const y=Math.max(0,scrollY),n=$("#bn");if(!n||Math.abs(y-y0)<8)return;
+ n.classList.toggle("weg",y>y0&&y>80&&y+innerHeight<document.documentElement.scrollHeight-8);y0=y},{passive:true})})();
 load();setInterval(load,3000);setInterval(()=>{if(!ovKey)refreshCams()},2500);
 document.addEventListener("visibilitychange",()=>{if(!document.hidden)load()});
 </script></body></html>

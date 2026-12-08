@@ -34,6 +34,7 @@ import printwatch  # noqa: E402
 import bambu_files  # noqa: E402
 import updater  # noqa: E402
 import edition  # noqa: E402
+import zaehler  # noqa: E402
 from onvif import OnvifCamera, OnvifError, with_credentials  # noqa: E402
 from automations import Engine  # noqa: E402
 import diagnose  # noqa: E402
@@ -41,7 +42,9 @@ from pages import (CostPage, DiscoveryPage, HistoryPage, DiagnosePage, ProbeDial
                    DiscoverDialog, LogbookPage, day_label, event_time)
 import calendar_sync  # noqa: E402
 from store import Store  # noqa: E402
-from winsys import Tray, get_autostart, make_icon, set_autostart  # noqa: E402
+from winsys import Tray, get_autostart, make_icon, set_autostart, startmenue_eintrag  # noqa: E402
+import aufraeumen  # noqa: E402
+import einzeln  # noqa: E402
 import datetime as dt  # noqa: E402
 import applog  # noqa: E402
 import socket  # noqa: E402
@@ -64,7 +67,7 @@ def _media_keys():
     return KEYS
 
 APP = "Hauskern"
-VERSION = "8.16.1"
+VERSION = "8.20.1"
 OLD_APPS = ("Heimora", "Heimzentrale", "FritzMonitor")  # frühere Namen – Einstellungen werden übernommen
 HERE = os.path.dirname(os.path.abspath(__file__))
 
@@ -149,6 +152,8 @@ NOTIFY_KINDS = {"printer": "3D-Drucker", "internet": "Internet", "ping": "Ping-Z
                 "guest": "Gast-WLAN", "health": "Heimserver-Gesundheit & Sicherung", "calls": "Verpasste Anrufe",
                 "weekly": "Wochenrückblick", "plugin": "Erweiterungen", "vacation": "Urlaubsmodus",
                 "appliance": "Waschmaschine & Co. fertig", "wxalert": "Unwetterwarnungen (DWD)",
+                "briefing": "Morgen-Briefing", "muell": "Müll-Erinnerung", "hausgeist": "Hausgeist (Tagesgeschichte)",
+                "dokumente": "Neue Dokumente (Paperless)",
                 "alarm": "Alarm-Melder (Wasser, Rauch)", "contact": "Türen & Fenster"}
 NOTIFY_DEFAULT_OFF = {"presence"}
 
@@ -661,8 +666,9 @@ class DetailWindow(tk.Toplevel):
 # Hauptfenster
 # --------------------------------------------------------------------------- #
 class App(tk.Tk):
-    def __init__(self):
+    def __init__(self, instanz=None):
         super().__init__()
+        self.instanz = instanz  # Sperre „läuft nur einmal“ (nur am PC)
         self.title(f"{APP} · {edition.LABEL}" if edition.LABEL else APP)
         self.geometry(os.environ.get("HK_SHOT_GEOM") or "1180x740")
         self.minsize(900, 560)
@@ -723,6 +729,7 @@ class App(tk.Tk):
         self.guest = None  # Details zum Gast-WLAN (SSID, Passwort …)
         self._guest_fetched = 0.0
         self.power_rep, self.power_stats = None, self._load_power_stats()
+        self.meter_ain, self._meter_off_since, self._meter_off_sent = None, None, False
         self._power_busy, self._qr_cache = False, None
         self._sess_lock = threading.Lock()
         self.voice_seen = 0.0  # wann die Matter-Bridge zuletzt gefragt hat
@@ -765,6 +772,8 @@ class App(tk.Tk):
         except OSError:
             pass
         self.store = Store(os.path.join(_data_dir(), "verlauf.db"))
+        import netzprotokoll
+        self.netlog = netzprotokoll.Protokoll(self.store)
         if HEADLESS:  # kein Symbol im Infobereich – sonst hätte der Probelauf am PC ein zweites
             self.tray = _NoTray()
         else:
@@ -794,7 +803,15 @@ class App(tk.Tk):
         self.after(3000, self._plugins_start)
         self.after(1500, self._integrations_start)
         self.after(20000, lambda: self._health_tick(force=True))
+        if os.name != "nt" and "--demo" not in sys.argv:
+            self.after(45000, self._waechter_tick)
+        self.after(70000, self._alltag_tick)
+        self.after(50000, self._paperless_tick)
+        if self.instanz:
+            self.after(500, self._zeigen_tick)
         if not HEADLESS:
+            if not PROBE and "--demo" not in sys.argv:
+                self.after(8000, self._pc_pflege)
             self.after(4000, self.check_downloads)
             if self.cfg.get("pi_host"):
                 self.after(25000, self.pi_sync)
@@ -806,8 +823,14 @@ class App(tk.Tk):
             self.withdraw()
             log.info("Hintergrundbetrieb (--headless) – Bedienung über die Handy-Oberfläche")
         elif "--tray" in sys.argv and self.cfg["user"] and self.password and self.cfg.get("tray", True):
-            self.withdraw()
-            self.after(3000, lambda: None if self.tray.ok else self.deiconify())
+            if self.cfg.get("start_taskleiste", True):
+                # Autostart/Neustart: minimiert in der Taskleiste – dort ist Hauskern mit einem Klick erreichbar
+                # (auch für Fernwartung/Updates). Wer lieber nur das Symbol im Infobereich will:
+                # "start_taskleiste": false in config.json.
+                self.iconify()
+            else:
+                self.withdraw()
+                self.after(3000, lambda: None if self.tray.ok else self.deiconify())
         else:
             self._fade_in()
         if self.router_kind() == "generic" or (self.cfg["user"] and self.password):
@@ -822,6 +845,32 @@ class App(tk.Tk):
         self.after(2500, self._whats_new_check)
         if not edition.is_family() and not self.cfg.get("legal_ok"):
             self.after(900, self._legal_notice)
+
+    def _zeigen_tick(self):
+        """Wurde Hauskern ein zweites Mal gestartet? Dann das vorhandene Fenster nach vorn holen."""
+        if self.stop.is_set():
+            return
+        if self.instanz.angeklopft():
+            self._on_tray("open")
+            self.attributes("-topmost", True)  # Windows lässt Fenster sonst oft nur in der Taskleiste blinken
+            self.after(400, lambda: self.attributes("-topmost", False))
+        self.after(500, self._zeigen_tick)
+
+    def _pc_pflege(self):
+        """Im Hintergrund: Startmenü-Eintrag anlegen und alte Update-Pakete in den Papierkorb legen."""
+        def arbeit():
+            try:
+                startmenue_eintrag(APP, os.path.join(HERE, "Hauskern.pyw"), os.path.join(HERE, "assets", "app.ico"))
+            except Exception:  # noqa: BLE001
+                log.exception("Startmenü-Eintrag")
+            try:
+                if self.cfg.get("update_aufraeumen", True):
+                    weg = aufraeumen.downloads_aufraeumen(VERSION)
+                    if weg:
+                        log.info("Alte Update-Pakete in den Papierkorb gelegt: %s", ", ".join(weg))
+            except Exception:  # noqa: BLE001
+                log.exception("Alte Update-Pakete aufräumen")
+        threading.Thread(target=arbeit, daemon=True).start()
 
     def _legal_notice(self):
         """Öffentliche Version: einmal beim ersten Start auf Haftung & Sicherheit hinweisen."""
@@ -1334,8 +1383,122 @@ class App(tk.Tk):
             self.results.put(("power_stats", out))
         self.jobs.put(("action", fetch))
 
+    # ---------------- Hauszähler (FRITZ!Smart Energy) ----------------
+    def _zaehler_tick(self, dev):
+        """Bei jeder Smart-Home-Abfrage: Verbindung überwachen, monatliche Ablesung, Grundlast-Hinweis."""
+        z = zaehler.cfg_of(self.cfg)
+        if not dev:
+            return
+        now = time.time()
+        if not dev["present"]:
+            if self._meter_off_since is None:
+                self._meter_off_since = now
+                self.log("Gerät", dev["name"], "Stromzähler-Ausleser hat keine Verbindung")
+            elif now - self._meter_off_since > 15 * 60 and not self._meter_off_sent:
+                self._meter_off_sent = True
+                if z.get("offline_push", True):
+                    self.notify("smart", "📶 Stromzähler-Ausleser offline",
+                                f"„{dev['name']}“ meldet sich seit 15 Minuten nicht. Hauskern zählt weiter, sobald er "
+                                "wieder da ist – falsche Sprünge werden aussortiert.", warn=True)
+            return
+        if self._meter_off_since is not None:
+            dauer = int((now - self._meter_off_since) / 60)
+            ab = z.setdefault("abbrueche", [])
+            ab.append([int(self._meter_off_since), int(now)])
+            del ab[:-100]
+            self.log("Gerät", dev["name"], f"Stromzähler-Ausleser wieder verbunden (nach {dauer} Min.)")
+            if self._meter_off_sent and z.get("offline_push", True):
+                self.notify("smart", "📶 Stromzähler-Ausleser wieder da", f"Nach {dauer} Minuten wieder verbunden.")
+            self._meter_off_since, self._meter_off_sent = None, False
+            self.save()
+        if zaehler.clean_readings(z, dev["ain"]):
+            self.save()
+        if dev.get("energy_kwh") and zaehler.auto_reading_due(z, now):
+            zaehler.add_reading(z, zaehler.reading(dev["energy_kwh"], z), "auto", notiz="Monatsanfang", ain=dev["ain"])
+            self.save()
+        gl = (self.power_rep or {}).get("grundlast") or {}
+        week = time.strftime("%G-%V")
+        if zaehler.grundlast_alarm(gl.get("now"), gl.get("before")) and z.get("gl_alert") != week:
+            z["gl_alert"] = week
+            self.save()
+            self.notify("power", "🌙 Grundlast gestiegen",
+                        f"Dauerhaft laufen jetzt ca. {gl['now']:.0f} W statt vor einem Monat {gl['before']:.0f} W – "
+                        "läuft etwas, das nicht laufen sollte?")
+
+    def zaehler_view(self):
+        """Hauszähler-Daten für Handy und PC."""
+        z = zaehler.cfg_of(self.cfg)
+        dev = next((d for d in self.data.get("smart", []) if d.get("ain") == self.meter_ain), None)
+        if not dev:
+            return None
+        rep = self.power_rep or {}
+        price = self.cfg.get("price_ct", 35.0)
+        rd = zaehler.reading(dev.get("energy_kwh"), z)
+        now = time.time()
+        ab30 = [a for a in z.get("abbrueche") or [] if a[1] > now - 30 * 86400]
+        gl = rep.get("grundlast") or {}
+        return {"name": dev["name"], "present": dev["present"], "power_w": dev.get("power_w"),
+                "reading": rd, "device_kwh": dev.get("energy_kwh"), "offset": z.get("offset_kwh") or 0,
+                "ablesungen": list(reversed((z.get("ablesungen") or [])[-12:])),
+                "check": zaehler.abschlag_check(z, rd, price),
+                "grundlast": gl.get("now"), "grundlast_vorher": gl.get("before"),
+                "abbrueche_30": len(ab30), "abbrueche_min": sum(int((b - a) / 60) for a, b in ab30),
+                "offline_seit": self._meter_off_since,
+                "settings": {k: z.get(k) for k in ("abschlag_eur", "grundpreis_eur", "start", "start_kwh",
+                                                    "offline_push")},
+                "price_ct": price}
+
+    def zaehler_save(self, vals, user):
+        """Handy/PC: Abschlag-Daten speichern oder eine Ablesung eintragen (nur Admins)."""
+        if not (user or {}).get("admin"):
+            return False, "Nur für Admins"
+        z = zaehler.cfg_of(self.cfg)
+        dev = next((d for d in self.data.get("smart", []) if d.get("ain") == self.meter_ain), None)
+
+        def num(v, lo, hi, name):
+            try:
+                x = float(str(v).replace(",", "."))
+            except ValueError:
+                raise ValueError(f"{name}: bitte eine Zahl") from None
+            if not lo <= x <= hi:
+                raise ValueError(f"{name}: {lo}–{hi}")
+            return x
+        try:
+            if "ablesung" in vals:
+                kwh = num(vals["ablesung"], 0, 10_000_000, "Zählerstand")
+                zaehler.add_reading(z, kwh, "hand", dev.get("energy_kwh") if dev else None, vals.get("notiz", ""),
+                                    ain=dev["ain"] if dev else None)
+                self.save()
+                return True, "Ablesung gespeichert ✅" + (" – der Ausleser wird daran angeglichen" if dev else "")
+            if "abschlag_eur" in vals:
+                z["abschlag_eur"] = num(vals["abschlag_eur"] or 0, 0, 5000, "Abschlag")
+            if "grundpreis_eur" in vals:
+                z["grundpreis_eur"] = num(vals["grundpreis_eur"] or 0, 0, 500, "Grundpreis")
+            if "start" in vals:
+                st = str(vals["start"] or "").strip()
+                if st:
+                    dt.date.fromisoformat(st)
+                z["start"] = st
+            if "start_kwh" in vals:
+                z["start_kwh"] = None if str(vals["start_kwh"]).strip() == "" else num(vals["start_kwh"], 0, 10_000_000,
+                                                                                         "Zählerstand zu Beginn")
+            if "price_ct" in vals:
+                self.cfg["price_ct"] = num(vals["price_ct"], 1, 200, "Arbeitspreis")
+            if "offline_push" in vals:
+                z["offline_push"] = bool(vals["offline_push"])
+        except ValueError as e:
+            return False, str(e)
+        self.save()
+        self.analyze_power()
+        return True, "Gespeichert ✅"
+
     def _on_power_stats(self, out):
         for ain, st in out.items():
+            days, months, weg = zaehler.clean_stats(st["days"], st["months"], ain == self.meter_ain)
+            if weg:
+                log.info("Stromstatistik %s: %d unplausible Werte der FRITZ!Box verworfen (%s)", st["name"], len(weg),
+                         ", ".join(f"{a} {k}: {v} kWh" for a, k, v in weg[:4]))
+            st["days"], st["months"] = days, months
             old = self.power_stats.get(ain, {})
             months = dict(old.get("months", {}), **st["months"])  # ältere Monate behalten
             self.power_stats[ain] = {"name": st["name"], "months": months, "days": st["days"], "ts": time.time()}
@@ -1356,6 +1519,7 @@ class App(tk.Tk):
         price, settings = self.cfg.get("price_ct", 35.0), dict(self.cfg.get("power") or {})
         live = {d["ain"]: d for d in self.data.get("smart", []) if not d.get("is_group")}
         stats = json.loads(json.dumps(self.power_stats))
+        meter = self.meter_ain
 
         def work():
             import power as P
@@ -1375,7 +1539,11 @@ class App(tk.Tk):
                 for ain, name in names.items():
                     if ain in live:
                         name = live[ain]["name"]
+                    is_meter = ain == meter
                     months = dict(stats.get(ain, {}).get("months", {}))
+                    # Unsinnige Box-Werte (z. B. ganzer Zählerstand nach dem Wiederverbinden) verwerfen –
+                    # für diese Monate rechnet Hauskern dann mit der eigenen Aufzeichnung
+                    _d, months, _weg = zaehler.clean_stats(dict(stats.get(ain, {}).get("days", {})), months, is_meter)
                     if first:  # eigene Aufzeichnung, wo die Box nichts liefert
                         for k in [cur] + P.prev_months(cur, 11):
                             y, m = map(int, k.split("-"))
@@ -1385,12 +1553,18 @@ class App(tk.Tk):
                                 continue  # angebrochene Monate vor Aufzeichnungsbeginn wären zu niedrig
                             months[k] = st.kwh(ain, int(a.timestamp()), int(b.timestamp()))
                     samples = st.power_samples(ain, time.time() - 7 * 86400)
-                    box_cur = cur in stats.get(ain, {}).get("months", {})
+                    box_cur = cur in months and cur in stats.get(ain, {}).get("months", {})
                     devices.append({"ain": ain, "name": name, "now_w": (live.get(ain) or {}).get("power_w"),
+                                    "meter": is_meter,
                                     "since": None if box_cur else st.first_ts(ain),
                                     "today_kwh": st.kwh(ain, *per["heute"]), "months": months,
                                     "standby_w": P.percentile(samples, 0.1) if len(samples) > 600 else None})
                 rep = P.analyze(devices, price, settings)
+                if meter:
+                    t = time.time()
+                    rep["grundlast"] = {"now": zaehler.grundlast(st.power_samples(meter, t - 7 * 86400)),
+                                        "before": zaehler.grundlast(st.power_samples_between(meter, t - 35 * 86400,
+                                                                                             t - 28 * 86400))}
                 mm = {d["ain"]: d["months"] for d in devices}
                 for r in rep["devices"]:
                     r["months_map"] = mm.get(r["ain"], {})
@@ -1428,15 +1602,17 @@ class App(tk.Tk):
         if not rep:
             return {"ready": False}
         t = rep["total"]
-        return {"ready": True, "price_ct": rep["price_ct"], "total": {k: t[k] for k in (
+        return {"ready": True, "price_ct": rep["price_ct"], "zaehler": self.zaehler_view(), "total": {k: t.get(k) for k in (
             "month_eur", "month_kwh", "prog_eur", "prog_kwh", "prev_eur", "prev_kwh", "prev_name", "cur_name", "year_eur",
-            "year_kwh", "today_eur", "today_kwh", "budget_eur", "over_budget", "standby_eur_year", "day", "days")},
+            "year_kwh", "today_eur", "today_kwh", "budget_eur", "over_budget", "standby_eur_year", "day", "days",
+            "house")},
             "months": [{"m": P.month_name(k, True), "eur": P.eur(v, rep["price_ct"]) if v is not None else None}
                        for k, v in rep["months"]],
             "devices": [{"name": r["name"], "now_w": r["now_w"], "month_eur": r["month_eur"], "month_kwh": r["month_kwh"],
                          "prog_eur": r["prog_eur"], "prev_eur": r["prev_eur"], "trend": P.fmt_trend(r["trend"]),
                          "warn": bool(r["trend"] is not None and r["trend"] >= 0.5),
-                         "standby_w": r["standby_w"], "standby_eur_year": r["standby_eur_year"]}
+                         "standby_w": r["standby_w"], "standby_eur_year": r["standby_eur_year"],
+                         "other": bool(r.get("other"))}
                         for r in rep["devices"]]}
 
     # ---------------- Gast-WLAN ----------------
@@ -2175,6 +2351,7 @@ h1{{font-size:34px;margin:0 0 6px}}p{{font-size:18px;margin:4px 0;color:#444}}
             return False
         self.log("App", APP, f"Version {ver} installiert (vorher {VERSION}, Sicherung: {os.path.basename(saved)})")
         log.info("Update auf %s installiert (%s Dateien), Neustart", ver, n)
+        applog.neustart_grund(f"Update {ver} installiert (vorher {VERSION})")
         self.cfg["update_declined"] = ""
         self.save()
         messagebox.showinfo(APP, f"Version {ver} ist installiert ✅\n\nHauskern startet jetzt neu."
@@ -2188,7 +2365,7 @@ h1{{font-size:34px;margin:0 0 6px}}p{{font-size:18px;margin:4px 0;color:#444}}
         args = [sys.executable, os.path.join(HERE, "Hauskern.pyw"), "--after-update"]
         if "--demo" in sys.argv:
             args.append("--demo")
-        if self.state() == "withdrawn":
+        if self.state() in ("withdrawn", "iconic"):
             args.append("--tray")
         try:
             subprocess.Popen(args, cwd=HERE, creationflags=0x00000008 if os.name == "nt" else 0)  # DETACHED_PROCESS
@@ -2209,6 +2386,7 @@ h1{{font-size:34px;margin:0 0 6px}}p{{font-size:18px;margin:4px 0;color:#444}}
         if messagebox.askyesno(APP, f"„{theme.label(d.result)}“ ist gespeichert ✅\n\n"
                                     "Damit alle Fenster die neuen Farben bekommen, startet Hauskern kurz neu. Jetzt?",
                                parent=self):
+            applog.neustart_grund("Aussehen geändert")
             self.restart()
 
     def update_dialog(self):
@@ -2275,6 +2453,7 @@ h1{{font-size:34px;margin:0 0 6px}}p{{font-size:18px;margin:4px 0;color:#444}}
             return False, str(e)
         self.log("App", APP, f"Update {ver} vom PC installiert (vorher {VERSION})")
         log.info("Update %s vom PC installiert, Neustart", ver)
+        applog.neustart_grund(f"Update {ver} vom PC (vorher {VERSION})")
         if HEADLESS:
             threading.Timer(1.5, lambda: os._exit(0)).start()  # systemd startet den Dienst neu
             return True, f"Version {ver} installiert – Heimserver startet neu"
@@ -3184,6 +3363,7 @@ h1{{font-size:34px;margin:0 0 6px}}p{{font-size:18px;margin:4px 0;color:#444}}
                 age = time.time() - os.path.getmtime(hb) if os.path.exists(hb) else 999
                 if age > 60 or time.time() - self._t0 > PROBE_MAX_S:
                     log.info("Probelauf endet (%s)", "Zeitlimit" if age <= 60 else "PC-Fenster geschlossen")
+                    applog.neustart_grund("Probelauf endet")
                     self.web and self.web.stop()
                     os._exit(0)
         except Exception:
@@ -3327,6 +3507,10 @@ h1{{font-size:34px;margin:0 0 6px}}p{{font-size:18px;margin:4px 0;color:#444}}
                 if k in self.cfg:
                     new[k] = self.cfg[k]
             new.pop("nas", None)  # NAS gehört zu den Platten DIESES Rechners – nie vom PC überschreiben
+            # Sicherung ebenso: Ziele wie /mnt/intenso gibt es nur auf dem Server (Fehler bis 8.19.1:
+            # „Einstellungen senden“ überschrieb sie mit den Windows-Pfaden des PCs)
+            if self.cfg.get("backup") is not None:
+                new["backup"] = self.cfg["backup"]
             if self.cfg.get("nas"):
                 new["nas"] = self.cfg["nas"]
             if not incoming.get("web_users") and self.cfg.get("web_users"):
@@ -3345,6 +3529,7 @@ h1{{font-size:34px;margin:0 0 6px}}p{{font-size:18px;margin:4px 0;color:#444}}
             save_cfg(new)
             self.log("App", APP, "Einstellungen vom PC übernommen – starte neu")
             log.info("Einstellungen vom PC übernommen, Neustart")
+            applog.neustart_grund("Einstellungen vom PC übernommen")
             holder["res"] = (True, "Übernommen – Hauskern auf dem Heimserver startet neu (ca. 15 Sekunden)")
             if HEADLESS:
                 self.after(800, lambda: os._exit(0))  # systemd startet den Dienst sofort neu
@@ -3693,6 +3878,7 @@ h1{{font-size:34px;margin:0 0 6px}}p{{font-size:18px;margin:4px 0;color:#444}}
         meta = backup.stage_restore(path, _data_dir())
         self.log("App", "Sicherung", f"Wiederherstellung vom {backup.fmt_ts(meta.get('created'))} – Neustart")
         log.warning("Sicherung vom %s wird beim Neustart eingespielt", backup.fmt_ts(meta.get("created")))
+        applog.neustart_grund(f"Sicherung vom {backup.fmt_ts(meta.get('created'))} wird eingespielt")
         if HEADLESS:
             threading.Timer(1.5, lambda: os._exit(0)).start()  # systemd startet neu
         else:
@@ -5008,6 +5194,214 @@ h1{{font-size:34px;margin:0 0 6px}}p{{font-size:18px;margin:4px 0;color:#444}}
                 self.notify("health", title, text, warn=level == "bad")
                 self.log("App", "Gesundheit", f"{title} – {text}")
 
+    # ---------------- Alltag: Morgen-Briefing, Müll, Hausgeist ----------------
+    def _alltag_tick(self):
+        if self.stop.is_set():
+            return
+        self.after(2 * 60 * 1000, self._alltag_tick)
+        if self.cfg.get("satellite"):
+            return  # der Heimserver übernimmt – sonst käme alles doppelt
+        import alltag
+        c = alltag.cfg_of(self.cfg)
+        now = dt.datetime.now()
+        try:
+            if alltag.due(c["briefing"], now):
+                c["briefing"]["last"] = now.strftime("%Y-%m-%d")
+                self.save()
+                title, text = alltag.briefing(self._briefing_info(), now)
+                self.push("briefing", title, text, False, None)
+                self.log("App", "Morgen-Briefing", "gesendet")
+            if alltag.due(c["muell"], now):
+                morgen = now.date() + dt.timedelta(days=1)
+                m = alltag.muell_am(self.cal_events, morgen, c["muell"].get("words", ""))
+                if m:
+                    c["muell"]["last"] = now.strftime("%Y-%m-%d")
+                    self.save()
+                    self.notify("muell", "🗑️ Morgen: " + ", ".join(m), "Heute Abend rausstellen 👍")
+            if alltag.due(c["hausgeist"], now):
+                c["hausgeist"]["last"] = now.strftime("%Y-%m-%d")
+                self.save()
+                threading.Thread(target=lambda: self._hausgeist_send(), daemon=True, name="Hausgeist").start()
+        except Exception:  # noqa: BLE001
+            log.exception("Alltag")
+
+    def _briefing_info(self):
+        import alltag
+        c = alltag.cfg_of(self.cfg)
+        st = self._web_state or {}
+        drucker = []
+        for p in st.get("printers") or []:
+            if p.get("state") in ("RUNNING", "PREPARE", "PAUSE"):
+                drucker.append(f"{p['name']} druckt {p.get('file') or ''} – {p.get('percent', 0)} %"
+                               + (f", {p['eta']}" if p.get("eta") else ""))
+            elif p.get("error"):
+                drucker.append(f"{p['name']}: {p['error']}")
+        warn = []
+        try:
+            import health
+            warn += [t for _, lv, t, _x in health.problems(self.health or {}) if lv == "bad"]
+        except Exception:  # noqa: BLE001
+            pass
+        warn += [f"{r['name']}: {r['info']}" for r in (self.waechter_res or []) if not r["ok"]]
+        warn += [f"Batterie {b['name']} fast leer" for b in self.battery_items() if b.get("low")][:2]
+        kwh = None
+        ain = self.meter_ain
+        if ain:
+            t0 = int(time.mktime((dt.date.today() - dt.timedelta(days=1)).timetuple()))
+            try:
+                kwh = self.store.kwh(ain, t0, t0 + 86400)
+            except Exception:  # noqa: BLE001
+                kwh = None
+        users = [u for u in self.cfg.get("web_users") or [] if u.get("admin")]
+        name = users[0].get("name", "") if len(self.cfg.get("web_users") or []) == 1 and users else ""
+        return {"name": "" if name == "Hauptnutzer" else name, "wetter": self.weather_view(),
+                "events": self.cal_events, "drucker": drucker, "warnungen": warn, "strom_gestern": kwh or None,
+                "muell_words": c["muell"].get("words", "")}
+
+    def hausgeist_text(self, use_ki=True):
+        """Tagesgeschichte von heute (sachlich oder mit lokaler KI). Darf in einem Hintergrund-Thread laufen."""
+        import alltag
+        c = alltag.cfg_of(self.cfg)
+        t0 = time.mktime(dt.date.today().timetuple())
+        td = alltag.tagesdaten(self.store.events(limit=3000), t0, t0 + 86400)
+        extra = []
+        rep = (self.power_rep or {}).get("total") or {}
+        if rep.get("today_kwh"):
+            extra.append(f"Strom heute bisher {rep['today_kwh']:.1f} kWh".replace(".", ","))
+        txt = alltag.ki_erzaehlen(c["ki"], td, extra) if use_ki else None
+        return {"text": txt or alltag.sachlich(td, extra), "ki": bool(txt)}
+
+    def _hausgeist_send(self):
+        r = self.hausgeist_text()
+        self.push("hausgeist", "👻 Der Hausgeist erzählt", r["text"], False, None)
+        self.log("App", "Hausgeist", "Tagesgeschichte gesendet")
+
+    def web_alltag(self):
+        import alltag
+        c = alltag.cfg_of(self.cfg)
+        today = dt.date.today()
+        d, m = alltag.naechste_abfuhr(self.cal_events, today, c["muell"].get("words", ""), 14)
+        out = {"hausgeist": bool(c["hausgeist"].get("enabled"))}
+        if d:
+            delta = (d - today).days
+            out["muell"] = {"wann": "Heute" if delta == 0 else "Morgen" if delta == 1 else
+                            f"{alltag.WOCHENTAG[d.weekday()]}, {d.strftime('%d.%m.')}", "was": m, "tage": delta}
+        return out
+
+    # ---------------- Paperless (Dokumente) ----------------
+    paperless_st = None
+
+    def _paperless_tick(self):
+        if self.stop.is_set():
+            return
+        self.after(10 * 60 * 1000, self._paperless_tick)
+        import paperless as PL
+        c = PL.cfg_of(self.cfg)
+        if not c.get("enabled") or not c.get("token") or self.cfg.get("satellite"):
+            self.paperless_st = None
+            return
+        url, tok = c["url"], unprotect(c["token"])
+
+        def work():
+            try:
+                st = PL.status(url, tok)
+                st["ok"] = True
+            except PL.PaperlessError as e:
+                st = {"ok": False, "error": str(e)}
+            self.results.put(("paperless", st))
+        threading.Thread(target=work, daemon=True, name="Paperless").start()
+
+    def _on_paperless(self, st):
+        import paperless as PL
+        c = PL.cfg_of(self.cfg)
+        self.paperless_st = st
+        if not st.get("ok"):
+            return
+        if not c.get("last_id"):
+            c["last_id"] = st["max_id"]   # erster Abruf: nichts als „neu“ melden
+            self.save()
+            return
+        neu = PL.new_since(st, c["last_id"])
+        if neu:
+            c["last_id"] = st["max_id"]
+            self.save()
+            if c.get("push", True):
+                self.notify("dokumente", f"🧾 {len(neu)} neue{'s' if len(neu) == 1 else ''} Dokument"
+                            f"{'' if len(neu) == 1 else 'e'}", " · ".join(d["title"] for d in neu[:4]))
+
+    @staticmethod
+    def protect_secret(v):
+        return protect(v)
+
+    @staticmethod
+    def unprotect_secret(v):
+        return unprotect(v)
+
+    def _paperless_tick_once(self):
+        """Nach dem Speichern gleich einmal abrufen (ohne neuen Zeitplan)."""
+        import paperless as PL
+        c = PL.cfg_of(self.cfg)
+        if not c.get("enabled") or not c.get("token"):
+            self.paperless_st = None
+            return
+        url, tok = c["url"], unprotect(c["token"])
+
+        def work():
+            try:
+                st = dict(PL.status(url, tok), ok=True)
+            except PL.PaperlessError as e:
+                st = {"ok": False, "error": str(e)}
+            self.results.put(("paperless", st))
+        threading.Thread(target=work, daemon=True, name="Paperless").start()
+
+    def web_paperless(self):
+        st = self.paperless_st
+        if not st:
+            return None
+        import paperless as PL
+        from urllib.parse import urlparse
+        port = urlparse(PL.cfg_of(self.cfg)["url"]).port or 8000
+        if not st.get("ok"):
+            return {"ok": False, "error": st.get("error", ""), "port": port}
+        return {"ok": True, "total": st.get("total"), "inbox": st.get("inbox"), "port": port,
+                "neu": [d["title"] for d in st.get("neu", [])[:3]]}
+
+    # ---------------- Dienste-Wächter (Heimserver) ----------------
+    waechter_res = None
+
+    def _waechter_tick(self):
+        if self.stop.is_set():
+            return
+        self.after(5 * 60 * 1000, self._waechter_tick)
+        cfg = self.cfg.setdefault("waechter", {})
+        if not cfg.get("enabled", True):
+            self.waechter_res = None
+            return
+
+        def work():
+            import waechter
+            try:
+                res = waechter.pruefen(self, cfg)
+            except Exception:  # noqa: BLE001
+                log.exception("Dienste-Wächter")
+                return
+            self.results.put(("waechter", res))
+        threading.Thread(target=work, daemon=True, name="Dienste-Wächter").start()
+
+    def _on_waechter(self, res):
+        import waechter
+        self.waechter_res = res
+        zustand = getattr(self, "_waechter_zustand", None)
+        if zustand is None:
+            zustand = self._waechter_zustand = {}
+        for art, r, dauer in waechter.auswerten(res, zustand):
+            if art == "aus":
+                self.notify("health", f"{r['icon']} {r['name']}: Problem", f"{r['info']} – Hauskern meldet sich, "
+                                                                           "sobald es wieder läuft.", warn=True)
+            else:
+                self.notify("health", f"{r['icon']} {r['name']} läuft wieder",
+                            f"nach {max(1, int(dauer / 60))} Minuten")
+
     def web_health(self):
         import health
         h = self.health
@@ -5020,7 +5414,9 @@ h1{{font-size:34px;margin:0 0 6px}}p{{font-size:18px;margin:4px 0;color:#444}}
                 "used_pct": st.get("used_pct"), "uptime": health.fmt_uptime(h.get("uptime")),
                 "disk": health.disk_text(h.get("disk")),
                 "problems": [{"level": lv, "title": t, "text": x} for _, lv, t, x in health.problems(h)],
-                "backup_last": b.get("last"), "backup_ok": b.get("last_ok", True)}
+                "backup_last": b.get("last"), "backup_ok": b.get("last_ok", True),
+                "dienste": [{"name": r["name"], "icon": r["icon"], "ok": r["ok"], "info": r["info"],
+                             "warn": bool(r.get("warn"))} for r in (self.waechter_res or [])]}
 
     # ---------------- Speicher & NAS ----------------
     @property
@@ -5451,6 +5847,8 @@ h1{{font-size:34px;margin:0 0 6px}}p{{font-size:18px;margin:4px 0;color:#444}}
               "energy": None, "net": {}, "weather": self.weather_view(),
               "guest": self.web_guest(),
               "health": self.web_health(),
+              "alltag": self.web_alltag(),
+              "paperless": self.web_paperless(),
               "nas": self.nas.summary(),
               "devices": [{k: v for k, v in d.items() if k in ("key", "name", "category", "online", "sub", "children",
                                                                 "radio")} for d in self.device_states()],
@@ -6537,6 +6935,20 @@ h1{{font-size:34px;margin:0 0 6px}}p{{font-size:18px;margin:4px 0;color:#444}}
         self._box_tiles()
 
     def _on_overview(self, d):
+        try:
+            for t in self.netlog.feed(d):
+                self.log("Netzwerk", "Internet", t)
+        except Exception:  # noqa: BLE001 – das Protokoll darf die Übersicht nie stören
+            log.exception("Internet-Protokoll")
+        self._on_overview_show(d)
+
+    def web_inet(self, days=30):
+        return self.netlog.summary(days)
+
+    def web_inet_csv(self, days=90):
+        return self.netlog.csv_text(days)
+
+    def _on_overview_show(self, d):
         self.l_title.configure(text=d.get("model", "FRITZ!Box"))
         self.main_info = d
         self._box_tiles()
@@ -6909,7 +7321,16 @@ h1{{font-size:34px;margin:0 0 6px}}p{{font-size:18px;margin:4px 0;color:#444}}
         update_tree(self.t_smart, rows)
         online = sum(1 for d in devs if d["present"] and not d["is_group"])
         total = sum(1 for d in devs if not d["is_group"])
-        power = sum(d["power_w"] or 0 for d in devs if not d["is_group"])
+        self.meter_ain = zaehler.find_meter(devs, zaehler.cfg_of(self.cfg))
+        meter_dev = next((d for d in devs if d["ain"] == self.meter_ain), None)
+        plugs_power = sum(d["power_w"] or 0 for d in devs if not d["is_group"] and d["ain"] != self.meter_ain)
+        # Mit Hauszähler: der zeigt den ganzen Haushalt (die Steckdosen stecken da schon drin)
+        power = meter_dev["power_w"] if meter_dev and meter_dev["present"] and meter_dev["power_w"] is not None \
+            else plugs_power
+        try:
+            self._zaehler_tick(meter_dev)
+        except Exception:
+            log.exception("Hauszähler")
         try:
             self._record_smart(devs)
         except Exception:
@@ -6931,7 +7352,8 @@ h1{{font-size:34px;margin:0 0 6px}}p{{font-size:18px;margin:4px 0;color:#444}}
             self._engine_update()
         v, s = self.c["smart"]
         v.configure(text=f"{online} von {total} erreichbar", fg=FG)
-        s.configure(text=f"aktuell {power:.1f} W an Steckdosen".replace(".", ","))
+        s.configure(text=(f"aktuell {power:.0f} W im ganzen Haus" if meter_dev and meter_dev["present"]
+                          else f"aktuell {power:.1f} W an Steckdosen").replace(".", ","))
 
     def _on_smart_err(self, text):
         self.l_smart.configure(text="⚠ " + text, foreground=BAD)
@@ -6987,16 +7409,22 @@ h1{{font-size:34px;margin:0 0 6px}}p{{font-size:18px;margin:4px 0;color:#444}}
     def _smart_tiles(self, devs, total_power):
         dash = self.dash
         keys = []
-        plugs = [d for d in devs if d["power_w"] is not None and not d["is_group"]]
-        if plugs:
+        plugs = [d for d in devs if d["power_w"] is not None and not d["is_group"] and d["ain"] != self.meter_ain]
+        if plugs or self.meter_ain:
             dash.total_hist = (dash.total_hist + [total_power])[-40:]
             t_ = (self.power_rep or {}).get("total") or {}
             dash.put("Smart Home", "dect:_energy", {"type": "energy", "power": total_power, "count": len(plugs),
                                                     "month_eur": t_.get("month_eur"), "prog_eur": t_.get("prog_eur"),
                                                     "over_budget": t_.get("over_budget")})
             keys.append("dect:_energy")
+        ains = [x["ain"] for x in devs]
         for d in devs:
             k = "dect:" + d["ain"]
+            # Geräte mit Untereinheit (z. B. FRITZ!Smart Energy 250: Gehäuse + Zähler-Teil „…-1“): das Gehäuse liefert
+            # keine eigenen Werte – keine leere Doppel-Kachel (die Batterie erscheint weiter bei „Batterien“)
+            if (d["power_w"] is None and d["switch"] is None and d["simpleonoff"] is None and d["hkr"] is None
+                    and d["temp"] is None and any(a.startswith(d["ain"] + "-") for a in ains)):
+                continue
             keys.append(k)
             val = d["power_w"] if d["power_w"] is not None else (
                 d["hkr"]["ist"] if d["hkr"] and isinstance(d["hkr"]["ist"], float) else d["temp"])
@@ -7583,6 +8011,8 @@ h1{{font-size:34px;margin:0 0 6px}}p{{font-size:18px;margin:4px 0;color:#444}}
         self.jobs.put(("quit",))
         self.pool.shutdown(wait=False, cancel_futures=True)
         self.destroy()
+        if self.instanz:
+            self.instanz.freigeben()
 
 
 class _NoTray:
@@ -7636,6 +8066,17 @@ def main():
     if demo.ACTIVE:  # Beispiel-Haus: eigener Datenordner, nichts verbindet sich mit echten Geräten
         demo.prepare(hash_pin, protect_plain)
         demo.install(globals())
+    instanz = None
+    if not HEADLESS and not PROBE:  # vor allem anderen: ein zweiter Start darf nichts anfassen
+        instanz = einzeln.Einzeln(_data_dir())
+        if not instanz.sperren(warten=30 if "--after-update" in sys.argv else 0):
+            if "--tray" not in sys.argv and not instanz.melden():
+                wurzel = tk.Tk()
+                wurzel.withdraw()
+                messagebox.showinfo(APP, "Hauskern läuft schon, meldet sich aber gerade nicht.\n\nSchau unten rechts "
+                                         "beim Symbol nach – oder beende es dort und starte Hauskern neu.")
+                wurzel.destroy()
+            return
     applog.setup(_data_dir(), VERSION)
     try:  # bereitgelegte Sicherung einspielen – bevor Einstellungen und Datenbank geöffnet werden
         import backup
@@ -7649,7 +8090,7 @@ def main():
             ctypes.windll.shcore.SetProcessDpiAwareness(1)  # scharfe Schrift bei Skalierung
         except Exception:
             pass
-    App().mainloop()
+    App(instanz).mainloop()
 
 
 if __name__ == "__main__":

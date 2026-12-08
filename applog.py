@@ -54,6 +54,17 @@ class _RedactFilter(logging.Filter):
         return True
 
 
+def neustart_grund(grund):
+    """Gewolltes Selbst-Beenden/Neustarten nachvollziehbar machen: eine Zeile ins Fehlerprotokoll
+    und (über stderr) ins Systemprotokoll – auf dem Heimserver landet sie im journal von systemd."""
+    log.warning("Neustart: %s", grund)
+    try:
+        sys.stderr.write(f"Hauskern: Neustart – {grund}\n")
+        sys.stderr.flush()
+    except Exception:  # noqa: BLE001 – pythonw.exe hat kein stderr
+        pass
+
+
 def setup(folder, version="?"):
     """Richtet das Protokoll ein. Darf mehrfach aufgerufen werden."""
     global _path

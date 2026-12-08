@@ -238,6 +238,22 @@ def op_format(job):
 SHARE_RE = re.compile(r"^[A-Za-z0-9ÄÖÜäöüß _.-]{1,40}$")
 
 
+def hide_homes(main):
+    """Debian liefert eine [homes]-Freigabe mit. Windows zeigte dadurch unter \\\\hauskern einen Ordner
+    mit dem Benutzernamen („nas“), der sich nicht öffnen ließ (der NAS-Benutzer hat kein Home).
+    Hauskern schaltet [homes] ab – nur in diesem Abschnitt, sonst wird nichts verändert."""
+    m = re.search(r"(?mi)^\[homes\][^\n]*\n", main)
+    if not m:
+        return main
+    nxt = re.search(r"(?m)^\[", main[m.end():])
+    end = m.end() + (nxt.start() if nxt else len(main[m.end():]))
+    body = main[m.end():end]
+    if re.search(r"(?mi)^\s*available\s*=\s*no", body):
+        return main
+    body = re.sub(r"(?mi)^\s*available\s*=.*\n", "", body)
+    return main[:m.end()] + "   # von Hauskern: leere Benutzerordner nicht anzeigen\n   available = no\n" + body + main[end:]
+
+
 def op_samba(job):
     if not os.path.exists("/usr/sbin/smbd"):
         raise Fail("Samba fehlt – bitte install.sh neu ausführen (oder: sudo apt install samba)")
@@ -265,6 +281,7 @@ def op_samba(job):
     if SMB_OWN not in main:
         main = main.rstrip("\n") + f"\n\n{TAG}\ninclude = {SMB_OWN}\n"
     main = re.sub(r"(?m)^(\s*workgroup\s*=).*$", rf"\1 {wg}", main, count=1)
+    main = hide_homes(main)
     with open(SMB_MAIN + ".tmp", "w", encoding="utf-8") as f:
         f.write(main)
     os.replace(SMB_MAIN + ".tmp", SMB_MAIN)
@@ -280,7 +297,9 @@ def op_samba(job):
         run(["smbpasswd", "-s", "-a", user], inp=f"{pw}\n{pw}\n")
         run(["smbpasswd", "-e", user], check=False)
     run(["systemctl", "enable", "--now", "smbd"], check=False)
-    run(["systemctl", "reload-or-restart", "smbd"], check=False)
+    # Neustart statt Neuladen: neue/geänderte Freigaben waren unter Windows sonst erst nach
+    # „systemctl restart smbd“ erreichbar (bestehende Verbindungen behalten die alte Freigabeliste)
+    run(["systemctl", "restart", "smbd"], check=False)
     for svc in ("wsdd2", "wsdd", "avahi-daemon"):  # damit Windows/Mac den Heimserver von selbst finden
         run(["systemctl", "enable", "--now", svc], check=False)
     return f"{len(job.get('shares') or [])} Freigaben aktiv", {"user": user}

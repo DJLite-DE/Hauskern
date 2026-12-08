@@ -185,6 +185,16 @@ class Store:
             self.db.execute("INSERT INTO energy VALUES (?,?,?,?)", (ain, now, wh, w))
             self.db.execute("INSERT OR REPLACE INTO devices VALUES (?,?)", (ain, name))
 
+    def power_samples_between(self, ain, start, end):
+        with self.lock:
+            return [r[0] for r in self.db.execute("SELECT w FROM energy WHERE ain = ? AND ts >= ? AND ts < ?",
+                                                  (ain, int(start), int(end)))]
+
+    def last_energy(self, ain):
+        """Letzter gespeicherter Zählerstand (ts, Wh) oder None."""
+        with self.lock:
+            return self.db.execute("SELECT ts, wh FROM energy WHERE ain = ? ORDER BY ts DESC LIMIT 1", (ain,)).fetchone()
+
     def power_samples(self, ain, since):
         """Leistungswerte (W) seit `since` – für die Grundlast."""
         with self.lock:
@@ -195,7 +205,7 @@ class Store:
             return dict(self.db.execute("SELECT ain, name FROM devices ORDER BY name").fetchall())
 
     def _deltas(self, ain, start, end):
-        """Liefert [(ts, wh_delta)] – Zählersprünge nach unten (Reset) werden ignoriert."""
+        """Liefert [(ts, wh_delta)] – Zählersprünge nach unten (Reset) und unmögliche Sprünge werden ignoriert."""
         with self.lock:
             q = "SELECT ain, ts, wh FROM energy WHERE ts >= ? AND ts < ?"
             args = [start - 3 * 3600, end]  # etwas Vorlauf, damit der erste Wert eine Basis hat
@@ -203,14 +213,17 @@ class Store:
                 q += " AND ain = ?"
                 args.append(ain)
             rows = self.db.execute(q + " ORDER BY ain, ts", args).fetchall()
+        from zaehler import max_delta_wh
         out, prev = [], {}
         for a, ts, wh in rows:
             p = prev.get(a)
-            prev[a] = wh
+            prev[a] = (ts, wh)
             if p is None or ts < start:
                 continue
-            d = wh - p
-            if 0 <= d < 50000:
+            d = wh - p[1]
+            # Sprünge nach unten (Reset) und unmögliche Sprünge nach oben (z. B. FRITZ!Smart Energy meldet
+            # nach dem Wiederverbinden kurz 0 und dann wieder den vollen Zählerstand) zählen nicht
+            if 0 <= d <= max_delta_wh(ts - p[0]):
                 out.append((ts, d))
         return out
 

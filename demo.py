@@ -74,6 +74,7 @@ SMART = [  # (AIN, Name, Produkt, Art, Daten)
     ("09995 0000005", "Heizung Wohnzimmer", "FRITZ!DECT 301", "hkr", {"ist": 21.0, "soll": 21.5, "bat": 80}),
     ("09995 0000006", "Heizung Bad", "FRITZ!DECT 301", "hkr", {"ist": 22.5, "soll": 22.0, "bat": 64}),
     ("13077 0000007", "Stehlampe", "FRITZ!DECT 500", "lamp", {"on": 1, "lvl": 70}),
+    ("11960 0000008", "Stromzähler", "FRITZ!Smart Energy 250", "meter", {"w": 386.0, "kwh": 18432.7}),
 ]
 
 
@@ -174,7 +175,7 @@ class DemoFritz:
         parts = ["<devicelist>"]
         for ain, name, prod, kind, _ in SMART:
             s = self.state[ain]
-            fb = {"switch": "35712", "hkr": "320", "lamp": "237572"}[kind]
+            fb = {"switch": "35712", "hkr": "320", "lamp": "237572", "meter": "640"}[kind]
             x = f'<device identifier="{ain}" functionbitmask="{fb}" productname="{prod}"><present>1</present><name>{name}</name>'
             if kind == "switch":
                 w = s["w"] if s["on"] else 0
@@ -182,6 +183,10 @@ class DemoFritz:
                     w = s["w"] + random.uniform(-2.5, 2.5)
                 x += (f"<switch><state>{s['on']}</state></switch><powermeter><power>{int(w * 1000)}</power>"
                       f"<energy>{int(s['kwh'] * 1000)}</energy></powermeter><temperature><celsius>215</celsius></temperature>")
+            elif kind == "meter":
+                w = s["w"] + random.uniform(-40, 60)
+                s["kwh"] += w / 1000 / 3600 * 10
+                x += f"<powermeter><power>{int(w * 1000)}</power><energy>{int(s['kwh'] * 1000)}</energy></powermeter>"
             elif kind == "hkr":
                 x += (f"<temperature><celsius>{int(s['ist'] * 10)}</celsius></temperature><hkr><tist>{int(s['ist'] * 2)}</tist>"
                       f"<tsoll>{int(s['soll'] * 2)}</tsoll><battery>{s['bat']}</battery><batterylow>0</batterylow>"
@@ -353,7 +358,7 @@ def patch_nas(nas_mod):
     N.mounted = lambda self, role: True
     N.refresh_smart = lambda self: (True, "Gesundheit gelesen (Demo)")
     N.app_host = lambda self: "heimserver"
-    nas_mod.helper_send = lambda op, args=None, helper_dir=None, wait=90: (True, "Im Demo-Modus nur gespielt 🙂")
+    nas_mod.helper_send = lambda op, args=None, helper_dir=None, wait=90: (True, "Im Demo-Modus nur gespielt 🙂", {})
 
 
 def install(g):

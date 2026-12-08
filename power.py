@@ -54,10 +54,14 @@ def analyze(devices, price_ct, settings=None, now=None):
     frac, days = month_fraction(now)
     rows, alerts = [], []
     all_months = {}
+    meter_row, meter_months = None, None
     for d in devices:
         mo = {k: v for k, v in (d.get("months") or {}).items() if v is not None}
-        for k, v in mo.items():
-            all_months[k] = all_months.get(k, 0) + v
+        if d.get("meter"):
+            meter_months = mo
+        else:
+            for k, v in mo.items():
+                all_months[k] = all_months.get(k, 0) + v
         c = mo.get(cur, 0.0)
         f = frac
         since = d.get("since")
@@ -78,25 +82,45 @@ def analyze(devices, price_ct, settings=None, now=None):
                "prev_kwh": prev, "prev_eur": None if prev is None else eur(prev, price_ct),
                "avg3_kwh": avg3, "trend": trend, "year_kwh": year, "year_eur": eur(year, price_ct),
                "standby_w": sb, "standby_eur_year": None if sb is None else sb * 8.76 * price_ct / 100}
+        if d.get("meter"):
+            row["meter"] = True
+            meter_row = row
+            continue  # der Hauszähler misst alles – NICHT zu den Steckdosen addieren
         rows.append(row)
         if s["outliers"] and trend is not None and trend >= 0.5 and prog - avg3 >= 3 and now.day >= 7:
             alerts.append({"kind": "outlier", "id": f"outlier:{d['ain']}:{cur}",
                            "title": f"⚡ {d['name']} verbraucht ungewöhnlich viel",
                            "text": f"Hochrechnung {fmt(prog, 0)} kWh ({fmt_eur(eur(prog, price_ct))}) statt sonst "
                                    f"≈ {fmt(avg3, 0)} kWh – {fmt(trend * 100, 0)} % mehr"})
+    if meter_row:
+        # „Sonstiges“ = alles, was keine Messsteckdose hat (Haus minus Steckdosen)
+        def rest(key):
+            if meter_row.get(key) is None:
+                return None
+            return max(0.0, meter_row[key] - sum(r.get(key) or 0 for r in rows))
+        other = {"ain": "_sonstiges", "name": "Sonstiges (ohne Messsteckdose)", "now_w": rest("now_w"),
+                 "today_kwh": rest("today_kwh"), "month_kwh": rest("month_kwh") or 0.0, "prog_kwh": rest("prog_kwh") or 0.0,
+                 "prev_kwh": rest("prev_kwh"), "avg3_kwh": None, "trend": None, "year_kwh": rest("year_kwh") or 0.0,
+                 "standby_w": None, "standby_eur_year": None, "other": True}
+        for k in ("month", "prog", "prev", "year"):
+            other[k + "_eur"] = None if other[k + "_kwh"] is None else eur(other[k + "_kwh"], price_ct)
+        rows.append(other)
+        all_months = dict(meter_months or {})
     rows.sort(key=lambda r: -(r["prog_eur"] or 0))
-    tot_m = sum(r["month_kwh"] for r in rows)
-    tot_p = sum(r["prog_kwh"] for r in rows)
+    base = [meter_row] if meter_row else rows
+    tot_m = sum(r["month_kwh"] for r in base)
+    tot_p = sum(r["prog_kwh"] for r in base)
     pk = prev_months(cur, 1)[0]
     tot_prev = all_months.get(pk)
     budget = float(s.get("budget_eur") or 0)
     total = {"month_kwh": tot_m, "month_eur": eur(tot_m, price_ct), "prog_kwh": tot_p, "prog_eur": eur(tot_p, price_ct),
              "prev_kwh": tot_prev, "prev_eur": None if tot_prev is None else eur(tot_prev, price_ct),
              "prev_name": month_name(pk), "cur_name": month_name(cur),
-             "year_kwh": sum(r["year_kwh"] for r in rows), "year_eur": sum(r["year_eur"] for r in rows),
-             "today_kwh": sum(r["today_kwh"] or 0 for r in rows),
-             "standby_w": sum(r["standby_w"] or 0 for r in rows),
-             "standby_eur_year": sum(r["standby_eur_year"] or 0 for r in rows),
+             "year_kwh": sum(r["year_kwh"] for r in base), "year_eur": sum(r["year_eur"] for r in base),
+             "today_kwh": sum(r["today_kwh"] or 0 for r in base),
+             "standby_w": sum(r["standby_w"] or 0 for r in base),
+             "standby_eur_year": sum(r["standby_eur_year"] or 0 for r in base),
+             "house": bool(meter_row),
              "budget_eur": budget, "over_budget": bool(budget and eur(tot_p, price_ct) > budget),
              "days": days, "day": now.day}
     total["today_eur"] = eur(total["today_kwh"], price_ct)
@@ -110,13 +134,14 @@ def analyze(devices, price_ct, settings=None, now=None):
             cmp = " · etwa so viel wie im Monat davor"
         elif pp:
             cmp = f" · {'+' if tot_prev >= pp else '−'}{fmt(abs(tot_prev / pp - 1) * 100, 0)} % ggü. dem Monat davor"
-        top = sorted(((r["name"], (r.get("prev_kwh") or 0)) for r in rows), key=lambda x: -x[1])[:3]
+        top = sorted(((r["name"], (r.get("prev_kwh") or 0)) for r in rows if not r.get("other")), key=lambda x: -x[1])[:3]
         alerts.append({"kind": "report", "id": f"report:{pk}",
                        "title": f"⚡ Strom im {month_name(pk).split()[0]}: {fmt_eur(eur(tot_prev, price_ct))}",
                        "text": f"{fmt(tot_prev, 1)} kWh{cmp}. Am meisten: "
                                + ", ".join(f"{n} {fmt_eur(eur(k, price_ct))}" for n, k in top if k)})
     months = [(k, all_months.get(k)) for k in reversed([cur] + prev_months(cur, 11))]
-    return {"devices": rows, "total": total, "months": months, "alerts": alerts, "price_ct": price_ct}
+    return {"devices": rows, "total": total, "months": months, "alerts": alerts, "price_ct": price_ct,
+            "meter": meter_row}
 
 
 def fmt(v, digits=1):

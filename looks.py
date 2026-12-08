@@ -14,14 +14,15 @@ seinen Geräten) und zusätzlich im Browser, damit schon die Anmeldeseite passt.
 <html data-look="…">. Der Aufbau (Banner, Kennzahlen, Leiste unten, Icon-Kacheln) ist für alle Looks gleich;
 jeder Look setzt dafür nur Variablen (--hero, --nav, --ib…, --pill…).
 """
-NAMES = ("salbei", "glas", "klar", "bento", "cockpit")
+NAMES = ("salbei", "glas", "klar", "bento", "cockpit", "apfel")
 DEFAULT = "salbei"
 LIST = [{"id": "salbei", "title": "Salbei & Pfirsich", "sub": "Hell, Mint und Pfirsich – der neue Standard"},
         {"id": "glas", "title": "A · Glas & Licht", "sub": "Milchglas auf Nachtblau"},
         {"id": "klar", "title": "B · Klar & ruhig", "sub": "Hell und aufgeräumt, nachts automatisch dunkel"},
         {"id": "bento", "title": "C · Bento bunt", "sub": "Kräftige Farben und große Zahlen"},
-        {"id": "cockpit", "title": "D · Cockpit", "sub": "Schwarz mit Cyan – Technik-Look"}]
-THEME_COLOR = {"salbei": "#e9f1ed", "glas": "#070b1f", "klar": "#f2f2f7", "bento": "#121212", "cockpit": "#06090d"}
+        {"id": "cockpit", "title": "D · Cockpit", "sub": "Schwarz mit Cyan – Technik-Look"},
+        {"id": "apfel", "title": "E · Apfel", "sub": "Große Überschrift, Listen und Milchglas"}]
+THEME_COLOR = {"salbei": "#e9f1ed", "glas": "#070b1f", "klar": "#f2f2f7", "bento": "#121212", "cockpit": "#06090d", "apfel": "#f2f2f7"}
 
 
 def valid(name):
@@ -29,15 +30,57 @@ def valid(name):
 
 
 # Setzt den Look, bevor die Seite gemalt wird: ?look= (vom PC) > Browser-Speicher > Vorgabe vom Server
-HEAD_JS = """<script>(function(){var d=document.documentElement,L=["salbei","glas","klar","bento","cockpit"],v=null;
+HEAD_JS = """<script>(function(){var d=document.documentElement,L=["salbei","glas","klar","bento","cockpit","apfel"],v=null;
 try{var q=new URLSearchParams(location.search).get("look");if(L.indexOf(q)>=0){v=q;localStorage.setItem("hk_look",q)}}catch(e){}
 if(!v){try{v=localStorage.getItem("hk_look")}catch(e){}}
 if(L.indexOf(v)<0)v=d.getAttribute("data-look")||"salbei";d.setAttribute("data-look",v)})();
 function hkLook(v){document.documentElement.setAttribute("data-look",v);try{localStorage.setItem("hk_look",v)}catch(e){}
- var m=document.querySelector('meta[name=theme-color]');if(m)m.content={salbei:"#e9f1ed",glas:"#070b1f",klar:"#f2f2f7",bento:"#121212",cockpit:"#06090d"}[v]||"#e9f1ed"}
+ var m=document.querySelector('meta[name=theme-color]');if(m)m.content={salbei:"#e9f1ed",glas:"#070b1f",klar:"#f2f2f7",bento:"#121212",cockpit:"#06090d",apfel:"#f2f2f7"}[v]||"#e9f1ed"}
 </script>"""
 
 MONO = 'ui-monospace,"SF Mono",Menlo,Consolas,"DejaVu Sans Mono",monospace'
+
+# „E · Apfel“ übernimmt alle Farben von „Klar“ (hell/dunkel) und legt eigenes Layout darüber
+def _wie_klar(css):
+    return css.replace("[data-look=klar]", ":is([data-look=klar],[data-look=apfel])")
+
+
+_A = "[data-look=apfel] "
+APFEL_CSS = "".join(f"{','.join(_A + s.strip() for s in sel.split('|'))}{{{body}}}\n" for sel, body in (
+    ("header", "background:color-mix(in srgb,var(--bg) 75%,transparent);backdrop-filter:blur(30px) saturate(1.8);-webkit-backdrop-filter:blur(30px) saturate(1.8);border:0"),
+    ("header img|header h1", "display:none"),
+    ("#st", "margin-left:4px;margin-right:auto"),
+    ("main", "padding-left:16px;padding-right:16px"),
+    (".hero", "background:none;box-shadow:none;border:0;color:var(--fg);padding:0 6px;margin:6px 0 14px;min-height:0;border-radius:0;overflow:visible"),
+    (".hero:before|.hero:after|.hero .av|.hero .hsub|.hero .hbtn", "display:none"),
+    (".hero .hds", "color:var(--mut);opacity:1;font-size:13px;font-weight:600;text-transform:uppercase"),
+    (".hero .hl|.hero .hl em", "color:var(--fg);font:700 34px/1.1 -apple-system,BlinkMacSystemFont,\"Segoe UI\",Roboto,sans-serif;letter-spacing:-.03em"),
+    (".hero .hrow", "margin-top:10px"),
+    (".hch span", "background:var(--card2);color:var(--fg)"),
+    (".t|.sc", "border-radius:22px;background:var(--card);border:0;box-shadow:none"),
+    (".t.on", "box-shadow:none"),
+    (".t.alarm", "box-shadow:0 0 0 2px var(--bad)"),
+    (".t.wx", "background:linear-gradient(160deg,#2f7ee8,#5aa6f5);color:#fff"),
+    (".t.wx .s|.t.wx .n|.t.wx .big|.t.wx b", "color:#fff!important"),
+    ("h2", "font-size:22px;font-weight:700;margin:26px 4px 10px"),
+    ("#sec_Personen+.grid", "display:block;background:var(--card);border-radius:22px;padding:0 16px"),
+    ("#sec_Personen+.grid .t", "box-shadow:none;border:0;display:grid;grid-template-columns:44px 1fr auto;column-gap:12px;align-items:center;min-height:0;padding:12px 0;border-radius:0;background:none;transform:none"),
+    ("#sec_Personen+.grid .t+.t", "border-top:1px solid var(--line)"),
+    ("#sec_Personen+.grid .ib", "grid-column:1;grid-row:1/span 2;width:44px;height:44px;border-radius:50%;margin:0"),
+    ("#sec_Personen+.grid .t.on .ib", "background:#34c759"),
+    ("#sec_Personen+.grid .n|#sec_Personen+.grid .s", "grid-column:2;margin:0;padding:0"),
+    ("#sec_Personen+.grid .big", "grid-column:3;grid-row:1/span 2;margin:0;font-size:15px;font-weight:400;color:var(--mut)!important"),
+    ("#sec_Szenen+.grid .t", "display:flex;flex-direction:column;justify-content:flex-end;min-height:92px;background:linear-gradient(150deg,#5d5be0,#8657dc)"),
+    ("#sec_Szenen+.grid .t:nth-child(4n+2)", "background:linear-gradient(150deg,#1c2a5e,#3a4a8c)"),
+    ("#sec_Szenen+.grid .t:nth-child(4n+3)", "background:linear-gradient(150deg,#c2410c,#d9650d)"),
+    ("#sec_Szenen+.grid .t:nth-child(4n)", "background:linear-gradient(150deg,#0f766e,#0d9488)"),
+    ("#sec_Szenen+.grid .n", "color:#fff;font-size:17px;padding:0"),
+    ("#sec_Szenen+.grid .s|#sec_Szenen+.grid .big", "display:none"),
+    ("button.b|a.b|label.b", "border-radius:99px"),
+    ("#bn", "left:16px;right:16px;transform:none;max-width:440px;margin:0 auto;justify-content:space-between;padding:5px;background:color-mix(in srgb,var(--card) 66%,transparent);backdrop-filter:blur(24px) saturate(1.8);-webkit-backdrop-filter:blur(24px) saturate(1.8);border:1px solid var(--line)"),
+    ("#bn button", "flex:1;color:var(--fg)"),
+    ("#bn button.a", "background:var(--card2);color:var(--acc);box-shadow:none"),
+))
 
 # --------------------------------------------------------------------------- #
 # Handy-Oberfläche (webui.py)
@@ -178,7 +221,8 @@ select option{background:var(--solid);color:var(--fg)}
 :root{--hero:linear-gradient(135deg,#1d3a74,#141b36);--herofg:#fff;--heromut:rgba(255,255,255,.66);--heroacc:#ffc861;--heroaccfg:#1a1400;
  --herochip:rgba(255,255,255,.1);--nav:rgba(20,24,34,.92);--navfg:rgba(255,255,255,.55);--navact:#4f8ff7;--navactfg:#fff;
  --ibbg:rgba(255,255,255,.08);--ibfg:var(--mut);--ibon:var(--acc);--ibonfg:#fff;--pill:rgba(255,255,255,.12);--pillon:var(--acc);--seg:var(--ok)}
-main{padding-bottom:calc(env(safe-area-inset-bottom) + 104px)}
+main{padding-bottom:0}#app{padding-bottom:calc(env(safe-area-inset-bottom) + 104px)}
+#toast{bottom:calc(env(safe-area-inset-bottom) + 96px)}
 .hero{background:var(--hero);color:var(--herofg);border-radius:28px;padding:18px 18px 16px;margin:10px 0 12px;position:relative;overflow:hidden;
  box-shadow:0 14px 34px rgba(0,0,0,.16)}
 .hero:after{content:"";position:absolute;right:-60px;top:-70px;width:220px;height:220px;border-radius:50%;background:radial-gradient(circle,rgba(255,255,255,.14),transparent 70%);pointer-events:none}
@@ -213,6 +257,7 @@ main{padding-bottom:calc(env(safe-area-inset-bottom) + 104px)}
 #bn button{border:0;background:transparent;color:var(--navfg);width:58px;height:50px;border-radius:999px;display:flex;flex-direction:column;align-items:center;
  justify-content:center;gap:2px;font:600 9.5px inherit;font-family:inherit;cursor:pointer;transition:background .2s,color .2s}
 #bn button.a{background:var(--navact);color:var(--navactfg);box-shadow:0 0 18px var(--navact)}
+#bn{transition:translate .25s,opacity .25s}#bn.weg{translate:0 140%;opacity:0;pointer-events:none}
 @media (hover:hover){.t,.sc{transition:transform .22s,box-shadow .22s}.t:hover,.sc:hover{transform:translateY(-3px)}}
 
 /* ---------- ★ Salbei & Pfirsich (Standard) ---------- */
@@ -296,8 +341,10 @@ main{padding-bottom:calc(env(safe-area-inset-bottom) + 104px)}
 .lk .k{background:#f2f2f7}.lk .k i{background:#fff;box-shadow:0 2px 6px rgba(0,0,0,.08)}.lk .k .h{background:#fff;border-left:16px solid #0a6cff}
 .lk .b2{background:#121212}.lk .b2 i{background:#2b2b2b}.lk .b2 .h{background:#ffd37a}.lk .b2 .x{background:#c6f36b}.lk .b2 .y{background:#ff9b71}
 .lk .sb{background:radial-gradient(90px 80px at 0% 0%,#cfeadf,transparent 70%),radial-gradient(90px 80px at 100% 100%,#fbdcc8,transparent 70%),#edf3f0}.lk .sb i{background:#fff;box-shadow:0 2px 6px rgba(15,42,36,.08)}.lk .sb .h{background:#0f2a24}.lk .sb .m{background:#dff4ec}
+.lk .a{background:#f2f2f7}.lk .a i{background:#fff}.lk .a .h{background:linear-gradient(160deg,#3f8ef7,#7cc0fb)}.lk .a .t1{background:#1c1c1e;width:70%}.lk .a .x{background:#7d6df0}.lk .a .y{background:#25346b}
 .lk .c{background:#06090d}.lk .c i{background:#0b1218;border:1px solid #16232d}.lk .c .h{border-color:#5ee7ff;box-shadow:0 0 10px rgba(94,231,255,.35)}
 """.replace("MONO", MONO)
+PHONE_CSS = _wie_klar(PHONE_CSS) + APFEL_CSS
 
 # --------------------------------------------------------------------------- #
 # NAS-Oberfläche (nasweb.py)
@@ -410,6 +457,7 @@ NAS_CSS = """
 [data-look=cockpit] .bar{height:6px}[data-look=cockpit] .bar i{background:#5ee7ff;box-shadow:0 0 8px #5ee7ff}
 [data-look=cockpit] .bar.hi i{background:#ff5d6c;box-shadow:0 0 8px #ff5d6c}
 """.replace("MONO", MONO)
+NAS_CSS = _wie_klar(NAS_CSS)
 
 
 def page_attrs(look):

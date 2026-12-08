@@ -45,11 +45,11 @@ STATE_AREA = {"persons": "home", "agenda": "home", "scenes": "smart", "smart": "
               "cams": "cams", "printers": "printers", "net": "net", "wlan": "net", "guest": "net", "wol": "net",
               "devices": "net", "diag": "system", "health": "system",
               "battery": "smart", "filament": "printers", "heating": "smart", "calls": "calls", "plugins": "smart", "lists": "lists",
-              "vacation": "smart", "appliances": "smart", "nas": "nas"}
+              "vacation": "smart", "appliances": "smart", "nas": "nas", "alltag": "home", "paperless": "nas"}
 EMPTY = {"persons": [], "agenda": [], "scenes": [], "smart": [], "energy": None, "cams": [], "printers": [],
          "net": {}, "wlan": [], "guest": None, "wol": [], "devices": [], "diag": None, "health": None,
          "battery": None, "filament": None, "heating": None, "calls": None, "plugins": [], "lists": None,
-         "vacation": None, "appliances": [], "nas": None}
+         "vacation": None, "appliances": [], "nas": None, "alltag": None, "paperless": None}
 # Aktions-Schlüssel (vor dem ":") → Bereich
 ACTION_AREA = {"dect": "smart", "scene": "smart", "cam": "cams", "printer": "printers", "wlan": "net",
                "guest": "net", "wol": "net", "sys": "system"}
