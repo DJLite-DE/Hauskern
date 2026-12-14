@@ -9,7 +9,8 @@ Automationen legt er nie an.
 """
 import threading
 import tkinter as tk
-from tkinter import messagebox, ttk
+from tkinter import ttk
+import dialoge as messagebox  # runde Hauskern-Meldungen
 
 from dashboard import ACCENT, BAD, BG, CARD, FG, MUTED, OK
 from pages import APP, _center, draw_qr, ui_later

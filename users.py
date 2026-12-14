@@ -93,7 +93,7 @@ def filter_state(state, user):
             st[k] = EMPTY.get(k)
     st["me"] = {"name": (user or {}).get("name", ""), "admin": bool((user or {}).get("admin")),
                 "rights": {k: level(user, k) for k in AREA_KEYS}, "tfa": bool((user or {}).get("totp")),
-                "look": (user or {}).get("look") or "salbei"}
+                "look": (user or {}).get("look") or "salbei", "order": list((user or {}).get("order") or [])}
     return st
 
 

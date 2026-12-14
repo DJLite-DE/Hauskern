@@ -16,7 +16,7 @@ jeder Look setzt dafür nur Variablen (--hero, --nav, --ib…, --pill…).
 """
 NAMES = ("salbei", "glas", "klar", "bento", "cockpit", "apfel")
 DEFAULT = "salbei"
-LIST = [{"id": "salbei", "title": "Salbei & Pfirsich", "sub": "Hell, Mint und Pfirsich – der neue Standard"},
+LIST = [{"id": "salbei", "title": "Salbei & Pfirsich", "sub": "Mint und Pfirsich – nachts automatisch dunkel"},
         {"id": "glas", "title": "A · Glas & Licht", "sub": "Milchglas auf Nachtblau"},
         {"id": "klar", "title": "B · Klar & ruhig", "sub": "Hell und aufgeräumt, nachts automatisch dunkel"},
         {"id": "bento", "title": "C · Bento bunt", "sub": "Kräftige Farben und große Zahlen"},
@@ -302,6 +302,35 @@ main{padding-bottom:0}#app{padding-bottom:calc(env(safe-area-inset-bottom) + 104
 [data-look=salbei] #wn{background:#0f2a24;color:#f3faf6}
 [data-look=salbei] .temps b{color:#0f2a24}
 [data-look=salbei] #login{color:#10201c}
+/* Salbei nachts: folgt dem Dunkelmodus des Handys (ab 8.21) */
+@media (prefers-color-scheme:dark){
+[data-look=salbei]{--bg:#0c1916;--card:rgba(22,42,36,.9);--card2:#1a302a;--on:#1f3a32;--fg:#e4f1eb;--mut:#8ea79e;--acc:#6fd3ad;--ok:#5fcf9e;
+ --line:rgba(255,255,255,.06);--topbg:rgba(12,25,22,.86);--solid:#14271f;--hero:radial-gradient(260px 180px at 92% 0%,rgba(155,230,201,.16),transparent 70%),#123129;
+ --nav:#081612;--navfg:rgba(228,241,235,.5);--ibbg:#1a302a;--ibfg:#9be6c9;--ibon:#9be6c9;--ibonfg:#0f2a24;--pill:#3a2c24;--pillon:#6fd3ad;--seg:#6fd3ad;
+ --bgimg:radial-gradient(520px 420px at -5% -5%,rgba(47,158,122,.18),transparent 70%),radial-gradient(560px 520px at 105% 105%,rgba(240,162,115,.1),transparent 70%),#0c1916}
+[data-look=salbei] header h1,[data-look=salbei] header h1 span,[data-look=salbei] h2,[data-look=salbei] .n,[data-look=salbei] .big,
+[data-look=salbei] .sc .sv,[data-look=salbei] .temps b{color:#e4f1eb}
+[data-look=salbei] .t,[data-look=salbei] .sc,[data-look=salbei] .li,[data-look=salbei] .dv,[data-look=salbei] .bat,[data-look=salbei] .call,[data-look=salbei] .vid,
+[data-look=salbei] .res,[data-look=salbei] .wns,[data-look=salbei] .ch,[data-look=salbei] .st div,[data-look=salbei] .li2,[data-look=salbei] #news{
+ background:rgba(22,42,36,.88);border-color:rgba(255,255,255,.05);box-shadow:0 10px 30px rgba(0,0,0,.35)}
+[data-look=salbei] .t.on{background:linear-gradient(180deg,#1f4a3d 0,#16302a 58%);border-color:rgba(155,230,201,.35);box-shadow:0 14px 34px rgba(0,0,0,.35)}
+[data-look=salbei] .t.alarm{background:linear-gradient(180deg,#4a2a1f 0,#16302a 58%)}
+[data-look=salbei] .sw{background:#2a423b}[data-look=salbei] .sw.on{background:#9be6c9}[data-look=salbei] .sw.on:after{background:#0f2a24}
+[data-look=salbei] button.b,[data-look=salbei] a.b,[data-look=salbei] label.b{background:#1f3a32;color:#e4f1eb}
+[data-look=salbei] button.b.acc{background:#9be6c9;color:#0f2a24}
+[data-look=salbei] button.b.red{background:#4a2a22;color:#ffb4a3}
+[data-look=salbei] .bar{background:#22392f}
+[data-look=salbei] .fm input,[data-look=salbei] .fm select,[data-look=salbei] .fm textarea,[data-look=salbei] #login input{background:#14271f;border-color:#24403a;color:#e4f1eb}
+[data-look=salbei] #toast,[data-look=salbei] #wn{background:#9be6c9;color:#0f2a24}
+[data-look=salbei] .tip{background:#14271f;color:#e4f1eb;border-color:#24403a}
+[data-look=salbei] .chips span,[data-look=salbei] .dy span,[data-look=salbei] .seg{background:#1a302a}
+[data-look=salbei] .chips span.on,[data-look=salbei] .dy span.on,[data-look=salbei] .seg button.on{background:#9be6c9;color:#0f2a24}
+[data-look=salbei] .vacb,[data-look=salbei] #off{background:#3a2a20;border-color:#7a4a2a;color:#f6c9a8}
+[data-look=salbei] .wxab{background:linear-gradient(135deg,color-mix(in srgb,var(--wc) 22%,#16302a),#16302a)}
+[data-look=salbei] .ams i{border-color:rgba(255,255,255,.2)}
+[data-look=salbei] #login{color:#e4f1eb}
+[data-look=salbei] header img{box-shadow:0 6px 16px rgba(0,0,0,.4)}
+}
 
 /* Looks A–D: Farben für Banner, Leiste und Icons */
 [data-look=glas]{--hero:linear-gradient(140deg,rgba(79,155,255,.42),rgba(140,90,255,.22));--herochip:rgba(255,255,255,.12);--heroacc:#ffc861;--heroaccfg:#2a1c00;
@@ -370,6 +399,15 @@ NAS_CSS = """
 [data-look=salbei] h2{color:#0f2a24;text-transform:none;letter-spacing:-.015em;font-size:20px}
 [data-look=salbei] .bar{background:repeating-linear-gradient(90deg,#e3ece8 0 6px,transparent 6px 9px);height:10px;border-radius:3px}
 [data-look=salbei] .bar i{background:repeating-linear-gradient(90deg,#3f9d7f 0 6px,transparent 6px 9px)!important;border-radius:3px}
+@media (prefers-color-scheme:dark){
+[data-look=salbei]{--bg:#0c1916;--bg2:#12231e;--card:rgba(22,42,36,.92);--card2:#1a302a;--line:rgba(255,255,255,.06);--fg:#e4f1eb;--mut:#8ea79e;--acc:#6fd3ad}
+[data-look=salbei] body{background:#0c1916}
+[data-look=salbei] body:before{background:radial-gradient(640px 520px at -4% -6%,rgba(47,158,122,.18),transparent 70%),radial-gradient(700px 600px at 106% 106%,rgba(240,162,115,.1),transparent 70%)}
+[data-look=salbei] header{background:rgba(12,25,22,.86)}
+[data-look=salbei] .card{background:rgba(22,42,36,.92);border-color:rgba(255,255,255,.05);box-shadow:0 12px 34px rgba(0,0,0,.35)}
+[data-look=salbei] h2{color:#e4f1eb}
+[data-look=salbei] .bar{background:repeating-linear-gradient(90deg,#22392f 0 6px,transparent 6px 9px)}
+}
 [data-look=salbei] .bar.hi i{background:repeating-linear-gradient(90deg,#e0644f 0 6px,transparent 6px 9px)!important}
 [data-look=salbei] .sw{background:#d5e0dc}[data-look=salbei] .sw.on{background:#0f2a24}[data-look=salbei] .sw.on:after{background:#9be6c9}
 [data-look=salbei] button,[data-look=salbei] .btn{border-radius:999px}

@@ -18,6 +18,7 @@ import time
 import urllib.parse
 
 PNG_END = b"IEND\xaeB`\x82"
+JPG_END = b"\xff\xd9"   # Ende eines JPEG-Bildes (im Bilddaten-Strom kommt FF D9 nie vor, FF wird dort mit 00 maskiert)
 
 
 def input_args(url):
@@ -153,10 +154,11 @@ def bambu_url(ip, code):
 
 
 class CameraStream:
-    def __init__(self, url, fps=4, width=960):
+    def __init__(self, url, fps=4, width=960, codec="png"):
         self.url = url
         self.fps, self.width = fps, width
-        self.frame = None        # letztes PNG (bytes)
+        self.codec = codec       # "png" (Vorschau, Fenster am PC) oder "mjpeg" (Live-Stream fürs Handy, viel kleiner)
+        self.frame = None        # letztes Bild (bytes, PNG oder JPEG je nach codec)
         self.frame_no = 0
         self.error = ""
         self.running = False
@@ -169,7 +171,7 @@ class CameraStream:
             return False
         cmd = [exe, "-hide_banner", "-loglevel", "error"] + input_args(self.url) + [
                "-an", "-vf", f"fps={self.fps},scale={self.width}:-2",
-               "-f", "image2pipe", "-vcodec", "png", "-"]
+               "-f", "image2pipe"] + (["-vcodec", "mjpeg", "-q:v", "5"] if self.codec == "mjpeg" else ["-vcodec", "png"]) + ["-"]
         flags = 0x08000000 if os.name == "nt" else 0  # kein Konsolenfenster
         try:
             self._proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
@@ -188,18 +190,19 @@ class CameraStream:
     def _read(self):
         buf = b""
         out = self._proc.stdout
+        end = JPG_END if self.codec == "mjpeg" else PNG_END
         while self.running:
             chunk = out.read1(65536) if hasattr(out, "read1") else out.read(65536)
             if not chunk:
                 break
             buf += chunk
             while True:
-                i = buf.find(PNG_END)
+                i = buf.find(end)
                 if i < 0:
                     break
-                self.frame = buf[:i + len(PNG_END)]
+                self.frame = buf[:i + len(end)]
                 self.frame_no += 1
-                buf = buf[i + len(PNG_END):]
+                buf = buf[i + len(end):]
             if len(buf) > 20_000_000:
                 buf = b""
         self.running = False

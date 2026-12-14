@@ -772,7 +772,7 @@ class Nas:
             v = d.get("values") or {}
             disks.append({"id": d["id"], "dev": d["dev"], "name": d["name"], "size_text": d["size_text"],
                           "kind": d["kind"], "conn": d["conn"], "serial": d["serial"], "system": d["system"],
-                          "role": role, "parts": parts, "health": d["health"],
+                          "role": role, "parts": parts, "health": d["health"], "power": d.get("power"),
                           "temp": v.get("temp"), "hours": v.get("hours"), "age_text": D.fmt_hours(v.get("hours")),
                           "life": v.get("life"), "realloc": v.get("realloc"), "pending": v.get("pending"),
                           "uncorrectable": v.get("uncorrectable"), "crc": v.get("crc"), "source": v.get("source", ""),

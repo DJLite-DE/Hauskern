@@ -299,7 +299,11 @@ def weather_fetch(lat, lon):
               "prob": [20, 80, 10, 5, 60, 30, 10][i], "sunrise": "07:58", "sunset": "16:29", "gusts": 28} for i in range(7)]
     cur = {"temp": 4.2, "feels": 1.6, "hum": 86, "precip": 0.0, "code": 3, "wind": 12, "gusts": 26,
            "day": 7 <= lt.tm_hour < 17, "time": now, "raining": False, "rain_soon": False}
-    return {"current": cur, "hourly": hourly, "daily": daily, "fetched": now}
+    for i, dd_ in enumerate(daily):
+        dd_["uv"] = [1, 1, 2, 3, 1, 1, 2][i]
+    minutely = [{"ts": now - now % 900 + i * 900, "mm": [0.0, 0.0, 0.3, 0.6, 0.2, 0.0, 0.0, 0.0][i]} for i in range(8)]
+    air = {"european_aqi": 34, "pm10": 14.0, "pm2_5": 8.0, "pollen": {"Erle": 12.0, "Birke": 3.0}}
+    return {"current": cur, "hourly": hourly, "daily": daily, "fetched": now, "minutely": minutely, "air": air}
 
 
 DISKS = [

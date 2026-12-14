@@ -28,6 +28,7 @@ PAGE = r"""<!DOCTYPE html><html lang="de"><head><meta charset="utf-8">
 #clock{font-size:clamp(64px,10.5vw,170px);font-weight:200;line-height:.95;letter-spacing:-.02em;font-variant-numeric:tabular-nums}
 #date{font-size:clamp(18px,2.2vw,34px);color:var(--mut);margin-top:.6vh}
 .wx{display:flex;align-items:center;gap:1.2vw;margin-top:2vh}.wx .e{font-size:clamp(44px,5.5vw,90px);line-height:1}.wx .t{font-size:clamp(36px,4.2vw,70px);font-weight:300}.wx .d{font-size:clamp(14px,1.4vw,22px);color:var(--mut)}
+.rn{margin-top:1.4vh;font-size:clamp(14px,1.5vw,24px);color:#7cc4ff}.rn.dry{color:var(--m,#8a93a3)}.hrs{display:flex;justify-content:space-between;margin-top:2vh;gap:.6vw}.hrs>div{text-align:center;flex:1;font-size:clamp(12px,1.2vw,18px)}.hrs .e{font-size:clamp(20px,2.2vw,34px);margin:.3vh 0}.hrs .m{opacity:.65}.hrs .p{color:#7cc4ff;font-size:.8em}.chips{display:flex;flex-wrap:wrap;gap:.6vw;margin-top:1.6vh}.chip{display:inline-flex;align-items:center;gap:.5vw;padding:.4vh 1vw;border-radius:99px;background:rgba(255,255,255,.08);font-size:clamp(12px,1.2vw,18px)}.chip i{width:.9vw;height:.9vw;min-width:8px;min-height:8px;border-radius:50%;display:inline-block}.tip{margin-top:1.4vh;opacity:.75;font-size:clamp(12px,1.25vw,19px)}
 .days{display:flex;justify-content:space-between;margin-top:2vh;gap:.6vw}.days div{text-align:center;flex:1;font-size:clamp(12px,1.25vw,19px)}.days .e{font-size:clamp(22px,2.4vw,38px);margin:.4vh 0}.days .m{color:var(--mut)}
 .warn{margin-top:1.4vh;color:var(--amb);font-size:clamp(13px,1.35vw,20px)}
 .ag{display:flex;gap:.8vw;align-items:baseline;padding:.55vh 0;font-size:clamp(14px,1.45vw,22px)}.ag .c{width:.6vw;min-width:6px;height:.6vw;min-height:6px;border-radius:50%;flex:none;transform:translateY(-.15em)}.ag .tm{color:var(--mut);min-width:4.2em;font-variant-numeric:tabular-nums}.day{font-size:clamp(12px,1.15vw,17px);color:var(--acc);margin-top:.8vh;font-weight:600}
@@ -67,8 +68,14 @@ function tick(){const d=new Date();$("#clock").textContent=d.toLocaleTimeString(
  $("#date").textContent=d.toLocaleDateString("de-DE",{weekday:"long",day:"numeric",month:"long"});
  const h=d.getHours(),night=(h>=22||h<6)&&Date.now()>wakeUntil;document.body.classList.toggle("night",night)}
 function wx(){const W=S.weather;if(!W){$("#wx").innerHTML="";return}const c=W.current;
+ const rainTxt=W.rain&&!/trocken/.test(W.rain)?`<div class="rn">☂ ${esc(W.rain)}</div>`:(W.rain?`<div class="rn dry">${esc(W.rain)}</div>`:"");
+ const hrs=(W.hours||[]).filter((h,i)=>i%2==0).slice(0,6).map(h=>`<div><div class="m">${esc(h.t)} Uhr</div><div class="e">${h.emoji}</div><div>${Math.round(h.temp)}°</div>${h.prob>=30?`<div class="p">${h.prob}%</div>`:""}</div>`).join("");
+ const chips=[];if(W.air&&W.air.text)chips.push(`<span class="chip"><i style="background:${esc(W.air.color)}"></i>Luft ${esc(W.air.text)}</span>`);
+ const pol=(W.pollen||[]).filter(p=>p.level>=2).slice(0,2);for(const p of pol)chips.push(`<span class="chip pol">🌿 ${esc(p.name)} ${esc(p.text)}</span>`);
  $("#wx").innerHTML=`<div class="wx"><div class="e">${W.emoji}</div><div><div class="t">${Math.round(c.temp)}°</div><div class="d">${esc(W.text)}${W.place?" · "+esc(W.place):""}</div></div></div>
- <div class="days day-only">${W.days.slice(1,5).map(d=>`<div><div class="m">${esc(d.label)}</div><div class="e">${d.emoji}</div><div>${Math.round(d.max)}° <span class="m">${Math.round(d.min)}°</span></div></div>`).join("")}</div>${W.warn?`<div class="warn">${esc(W.warn)}</div>`:""}`}
+ ${rainTxt}<div class="hrs day-only">${hrs}</div>
+ <div class="days day-only">${W.days.slice(1,5).map(d=>`<div><div class="m">${esc(d.label)}</div><div class="e">${d.emoji}</div><div>${Math.round(d.max)}° <span class="m">${Math.round(d.min)}°</span></div></div>`).join("")}</div>
+ ${chips.length?`<div class="chips day-only">${chips.join("")}</div>`:""}${W.tips&&W.tips.length?`<div class="tip day-only">${esc(W.tips[0])}</div>`:""}${W.warn?`<div class="warn">${esc(W.warn)}</div>`:""}`}
 function agenda(){const A=S.agenda||[];$("#cag").style.display=R("home")?"":"none";if(!A.length){$("#ag").innerHTML='<div class="mut">Keine Termine</div>';return}let h="",ld=null;
  for(const e of A.slice(0,8)){if(e.day!==ld){h+=`<div class="day">${esc(e.day)}</div>`;ld=e.day}h+=`<div class="ag"><span class="c" style="background:${esc(e.color||"#4a8df8")}"></span><span class="tm">${esc(e.time)}</span><span>${esc(e.title)}</span></div>`}$("#ag").innerHTML=h}
 function people(){const P=(S.persons||[]).filter(p=>!p.item);$("#ppl").parentNode.style.display=P.length?"":"none";

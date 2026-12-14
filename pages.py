@@ -10,7 +10,9 @@ import re
 import threading
 import time
 import tkinter as tk
-from tkinter import messagebox, simpledialog, ttk
+from tkinter import ttk
+import dialoge as messagebox  # runde Hauskern-Meldungen
+import dialoge as simpledialog
 
 import automations as A
 from camera import CameraStream, Recorder, SetupError, check_ffmpeg, find_ffmpeg, install_ffmpeg
@@ -2070,7 +2072,7 @@ class PiDialog(tk.Toplevel):
                        if self.winfo_exists() else None)
 
         def ask(msg, again):
-            from tkinter import simpledialog
+            import dialoge as simpledialog
             code = simpledialog.askstring(APP, ("⚠ " + msg + "\n\n" if again else "") +
                                           "Zwei-Faktor ist an.\nBitte den 6-stelligen Code aus deiner "
                                           "Authenticator-App eingeben:", parent=self)
@@ -2627,7 +2629,9 @@ class WeatherDialog(tk.Toplevel):
         self.l_head = ttk.Label(f, text="Wetter", style="H1.TLabel")
         self.l_head.pack(anchor="w")
         self.l_now = ttk.Label(f, text="", style="Muted.TLabel", justify="left")
-        self.l_now.pack(anchor="w", pady=(2, 8))
+        self.l_now.pack(anchor="w", pady=(2, 4))
+        self.l_extra = ttk.Label(f, text="", style="Muted.TLabel", justify="left", wraplength=760)
+        self.l_extra.pack(anchor="w", pady=(0, 8))
         lf = ttk.Frame(f, style="Card.TFrame", padding=12)
         lf.pack(fill="x")
         ttk.Label(lf, text="Standort", style="CardTitle.TLabel").grid(row=0, column=0, sticky="w")
@@ -2676,7 +2680,7 @@ class WeatherDialog(tk.Toplevel):
         self.tree.pack(fill="both", expand=True, pady=(10, 0))
         b = ttk.Frame(f)
         b.pack(fill="x", pady=(10, 0))
-        ttk.Label(b, text="Wetter: Open-Meteo · Warnungen: Deutscher Wetterdienst", style="Muted.TLabel").pack(
+        ttk.Label(b, text="Wetter, Luft & Pollen: Open-Meteo · Warnungen: Deutscher Wetterdienst", style="Muted.TLabel").pack(
             side="left")
         ttk.Button(b, text="Schließen", command=self.destroy).pack(side="right", padx=(6, 0))
         ttk.Button(b, text="Übernehmen", style="Accent.TButton", command=self.apply).pack(side="right")
@@ -2757,6 +2761,7 @@ class WeatherDialog(tk.Toplevel):
             err = self.app._weather_err
             self.l_head.configure(text="Wetter")
             self.l_now.configure(text=("⚠ " + err) if err else "Noch keine Daten – wird geladen …")
+            self.l_extra.configure(text="")
             return
         cur = v["current"]
         al = v.get("alerts") or []
@@ -2768,6 +2773,17 @@ class WeatherDialog(tk.Toplevel):
         self.l_head.configure(text=f"{v['place'] or 'Wetter'}  ·  {round(cur['temp'])} °C  ·  {v['text']}")
         self.l_now.configure(text=(v["sub"] + (f"   {v['warn']}" if v["warn"] else "") +
                                    f"\nAktualisiert {v['updated']} Uhr"))
+        extra = []
+        if v.get("rain"):
+            extra.append("☔ " + v["rain"])
+        if v.get("air"):
+            extra.append(f"🌫 Luftqualität: {v['air']['text']} (EAQI {round(v['air']['aqi'])})")
+        if v.get("pollen"):
+            extra.append("🌼 Pollen: " + ", ".join(f"{p['name']} {p['text']}" for p in v["pollen"][:4]))
+        if v.get("hours"):
+            extra.append("Nächste Stunden:  " + "   ".join(f"{h['t']} Uhr {h['emoji']} {round(h['temp'])}°" for h in v["hours"][:8]))
+        extra += v.get("tips") or []
+        self.l_extra.configure(text="\n".join(extra))
         now = time.time()
         hrs = [h for h in w["hourly"] if now - 3600 <= h["ts"] <= now + 48 * 3600]
         if hrs:
@@ -3611,9 +3627,16 @@ class UpdateDialog(tk.Toplevel):
         ttk.Button(b, text="Im Download-Ordner suchen", style="Accent.TButton",
                    command=lambda: app.check_downloads(interactive=True)).pack(side="left")
         ttk.Button(b, text="Update-Datei wählen …", command=self.pick).pack(side="left", padx=6)
+        import edition as _ed
+        if not _ed.is_family():
+            ttk.Button(b, text="Auf GitHub nachsehen", command=self._github).pack(side="left")
         self.v_scan = tk.BooleanVar(value=app.cfg.get("update_scan", True))
         ttk.Checkbutton(f, text="Beim Start automatisch nach neuen Versionen suchen", variable=self.v_scan,
-                        command=self._scan).pack(anchor="w", pady=(4, 10))
+                        command=self._scan).pack(anchor="w", pady=(4, 2 if not _ed.is_family() else 10))
+        if not _ed.is_family():
+            self.v_gh = tk.BooleanVar(value=app.cfg.get("update_github", True))
+            ttk.Checkbutton(f, text="Einmal am Tag auf GitHub nach neuen Versionen fragen", variable=self.v_gh,
+                            command=self._gh_toggle).pack(anchor="w", pady=(0, 10))
 
         ttk.Label(f, text="Zurück zu einer früheren Version", style="H1.TLabel").pack(anchor="w", pady=(6, 2))
         self.lb = tk.Listbox(f, height=4, width=64, bg=CARD, fg=FG, selectbackground=ACCENT, borderwidth=0,
@@ -3638,6 +3661,26 @@ class UpdateDialog(tk.Toplevel):
             self.l_pi.configure(text="Noch kein Heimserver eingerichtet. Sobald er läuft, bekommt er jedes Update automatisch vom PC.")
         ttk.Button(f, text="Schließen", command=self.destroy).pack(anchor="e", pady=(14, 0))
         _center(self, master)
+
+    def _gh_toggle(self):
+        self.app.cfg["update_github"] = self.v_gh.get()
+        self.app.save()
+
+    def _github(self):
+        app = self.app
+        import ghupdate
+        try:
+            r = ghupdate.latest(__import__("edition").GITHUB_REPO)
+        except ghupdate.GhError as e:
+            messagebox.showwarning("Updates", str(e), parent=self)
+            return
+        if not r or not ghupdate.is_newer(r["version"], app.version):
+            messagebox.showinfo("Updates", f"Du hast die neueste Version ({app.version}) 👍", parent=self)
+            return
+        app.gh_update = r
+        if messagebox.askyesno("Updates", f"Hauskern {r['version']} ist erschienen 🎉\n\nJetzt herunterladen und "
+                                          "installieren?", parent=self):
+            app.install_github_update()
 
     def _scan(self):
         self.app.cfg["update_scan"] = self.v_scan.get()

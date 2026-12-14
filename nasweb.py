@@ -160,6 +160,7 @@ function when(ts){const d=new Date(ts*1000),n=new Date(),y=new Date(n-864e5);con
  if(d.toDateString()==n.toDateString())return"heute "+hm;if(d.toDateString()==y.toDateString())return"gestern "+hm;return d.toLocaleDateString("de-DE",{day:"numeric",month:"short"})+" "+hm}
 
 function diskCard(d){const hs=d.health;let tags=`<span class="tag">${esc(d.size_text)}</span><span class="tag">${esc(d.kind=="?"?"Laufwerk":d.kind=="HDD"?"Festplatte":d.kind)}</span>${d.conn!=d.kind?`<span class="tag">${esc(d.conn)}</span>`:""}`;
+ if(d.power=="standby")tags+=`<span class="tag">😴 schläft</span>`;else if(d.power=="active")tags+=`<span class="tag">⚡ aktiv</span>`;
  if(d.system)tags+=`<span class="tag sys">System</span>`;if(d.role)tags+=`<span class="tag role-${d.role}">${ROLE[d.role]}</span>`;
  const met=[];met.push(["Temperatur",d.temp!=null?d.temp+" °C":"–"]);met.push(["In Betrieb",d.age_text||"–"]);
  met.push(d.life!=null?["Lebensdauer",d.life+" %"]:["Fehlerstellen",(d.pending||0)+(d.uncorrectable||0)+(d.realloc||0)||(d.detail?"0":"–")]);
@@ -168,7 +169,7 @@ function diskCard(d){const hs=d.health;let tags=`<span class="tag">${esc(d.size_
   if(d.role)act=`<button class="sm ghost" onclick="unassign('${d.role}')">Aus dem NAS nehmen</button>`;
   else if(pp)act=`${S.roles.daten?"":`<button class="sm" onclick="assign('${pp.uuid}','daten')">📂 Als Datenplatte</button>`}${S.roles.sicherung?"":`<button class="sm" onclick="assign('${pp.uuid}','sicherung')">🛟 Als Sicherung</button>`}`;
   if(!d.role)act+=`<button class="sm dang" onclick="prep('${esc(d.dev)}','${esc(d.name)}','${esc(d.size_text)}')">🧹 Leeren…</button>`}
- const why=hs.reasons&&hs.reasons.length?hs.reasons[0]:(d.detail?"":S.platform=="windows"?"Für Temperatur & Fehlerzähler: „Genau prüfen“":"Werte kommen beim nächsten Durchlauf");
+ const why=hs.reasons&&hs.reasons.length?hs.reasons[0]:(d.detail?"":S.platform=="windows"?"Für Temperatur & Fehlerzähler: „Genau prüfen“":(d.power=="standby"?"Die Platte schläft – Werte kommen, wenn sie das nächste Mal wach ist":"Werte kommen beim nächsten Durchlauf (alle 6 Stunden)"));
  return `<div class="card disk"><div class="dh"><div class="di">${KIND[d.kind]||"💽"}</div><div style="min-width:0;flex:1"><div class="dn">${esc(d.name)}</div><div class="tags">${tags}</div></div></div>
  <div class="health">${lamp(hs.status)}<div><b class="c-${hs.status}">${esc(hs.title)}</b><div class="why">${esc(why)}</div></div></div>
  <div class="metrics">${met.map(m=>`<div class="m"><span>${m[0]}</span><b>${esc(m[1])}</b></div>`).join("")}</div>${parts}

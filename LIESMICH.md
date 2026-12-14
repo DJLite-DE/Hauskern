@@ -2,6 +2,68 @@
 
 # Hauskern – dein Zuhause, lokal, an einem Ort
 
+## Neu in Version 8.23.0: Platten schlafen sichtbar, Gesundheitswerte auch im USB-Gehäuse, schöneres Wetter 💽😴🌦️
+
+**Speicher & NAS**
+- **Schlafstatus:** Bei jeder Platte steht jetzt „😴 schläft“ oder „⚡ aktiv“. Der Zustand wird alle 2 Minuten abgelesen – das weckt keine Platte auf.
+- **Gesundheitswerte auch hinter USB-Gehäusen:** Manche USB-Gehäuse (z. B. Seagate Backup+ Hub, ASMedia) verraten ihre Werte nur auf einem bestimmten Weg. Hauskern probiert die Wege jetzt der Reihe nach durch und merkt sich den passenden. Vorher stand dort nur „Keine Werte“.
+- **Ehrliche Anzeige:** Gibt ein Gehäuse nur „in Ordnung“ heraus (ohne Temperatur und Betriebsstunden), steht das jetzt auch so da, statt „Keine Werte“.
+- **Weniger Aufwecken:** Eine schlafende Platte mit vorhandenen Werten wird für die Gesundheitsprüfung nicht mehr angefasst. Nur wenn noch gar keine Werte da sind, wird sie einmal geweckt.
+- ⚠️ **Einmal am Heimserver ausführen** (damit die neue Prüfung installiert wird): `bash /opt/hauskern/helfer-aktualisieren.sh`
+
+**Wetter**
+- **PC-Kachel:** zeigt jetzt den Regen-Hinweis der nächsten 2 Stunden, Luftqualität und – bei Pollenflug – den stärksten Pollen.
+- **Wand-/Tablet-Display:** großes Wetter mit Regen-Hinweis, Stunden-Vorschau (alle 2 Stunden), 4-Tage-Vorschau, Luft-/Pollen-Chips und einem Haus-Tipp.
+
+## Neu in Version 8.22.0: Listen überall gleich, Live-Bild, großes Wetter und runder Look 🛒📹🌦️
+
+**Listen (Einkauf & Co.)**
+- **Gleicher Stand auf PC, Heimserver und Handy:** Hauskern gleicht die Listen jetzt laufend ab (alle 20 Sekunden und sofort nach jeder Änderung am PC). Wer etwas abhakt oder löscht, bei dem bleibt es auch gelöscht – nichts kommt „von alleine“ zurück. Zwei gleiche offene Einträge werden zu einem. „Einstellungen senden“ überschreibt die Listen am Heimserver nicht mehr, sondern führt sie zusammen.
+- **Komma in Preisen:** „Milka Lidl 0,75 €“ oder „1,5 l Milch“ bleiben ein Eintrag. „Milch, Eier“ wird weiter getrennt.
+
+**Kameras**
+- **Live-Bild am Handy:** die große Ansicht ist jetzt ein echter Live-Stream (bis 10 Bilder pro Sekunde, als JPEG – viel weniger Daten als vorher). Geht der Stream nicht, springt das Handy automatisch auf Einzelbilder zurück. Läuft niemand zu, endet der Stream nach 10 Sekunden von selbst.
+
+**Wetter**
+- **Pollen** (Erle, Birke, Gräser …) und **Luftqualität** (europäischer Index) – sobald es Pollenflug gibt.
+- **Regen-Vorschau** für die nächsten 2 Stunden („Regen beginnt in etwa 25 Minuten“).
+- **7 Tage** und eine **Stunden-Vorschau** für die nächsten 12 Stunden.
+- **Haus-Tipps** aus dem Wetter: Frost, Hitze, Sturm, Regen, UV, schlechte Luft, starker Pollenflug.
+- Neu: Anfrage an `air-quality-api.open-meteo.com` (gleicher Anbieter, nur dein Ort) – steht unter „🔍 Was geht ins Internet?“.
+
+**Aussehen am PC**
+- Runde Knöpfe, runde Eingabefelder und dünne runde Scrollbalken in allen Looks. Klappt etwas nicht, bleibt der bisherige flache Look.
+
+## Neu in Version 8.21.2: Diagnose läuft wieder vollständig ✅
+
+- Behoben: In der Diagnose brachen die Prüfungen „System“ und „Rechner“ mit einer Fehlermeldung ab (⚠️), seit 8.21.0 eine zweite „data_dir“-Definition die erste überdeckte. Dadurch bekamen auch Speicher-Scan, Dienste-Wächter und „Kopie außer Haus“ den Datenordner falsch übergeben. Jetzt gibt es nur noch eine.
+
+## Neu in Version 8.21.1: Mehr-Menü lässt sich wieder schließen ✕
+
+- Das neue „⋯ Mehr“-Menü blieb unter Windows offen und ließ sich nicht mehr wegklicken. Jetzt schließt es per **✕** oben rechts, mit **Esc**, bei einem **Klick daneben**, mit einem zweiten Klick auf „Mehr“ und wenn du zu einem anderen Programm wechselst.
+
+## Neu in Version 8.21.0: Aufgeräumtes Mehr-Menü, Kopie außer Haus, Notstrom und ein Hausgeist zum Fragen 🛟🔋💬
+
+**Am PC**
+- **Neues „⋯ Mehr“-Menü:** zwei Ebenen statt einer langen Liste – links die Gruppen, rechts die Einträge. Rund und weich wie der Rest von Hauskern, mit Tasten 1–9 und Pfeiltasten. Hauskern merkt sich die zuletzt genutzte Gruppe.
+- **Runde Dialoge:** Rückfragen und Hinweise sehen jetzt aus wie Hauskern, nicht mehr wie Windows 95.
+- **„🔍 Was geht ins Internet?“:** ehrliche Übersicht, welche Funktion wohin fragt (auch am Handy unter ⚙).
+
+**Am Handy**
+- **Salbei wird nachts dunkel:** folgt automatisch dem Dunkelmodus des Handys.
+- **Startseite anordnen:** ⚙ → „↕ Startseite anordnen“ – z. B. Strom vor Kameras. Jeder Nutzer für sich.
+- **💬 Frag den Hausgeist:** mit eingeschalteter lokaler KI (Ollama) kannst du im Hausgeist Fragen stellen – „Läuft der Trockner noch?“, „Wer ist zu Hause?“. Er kennt nur, was Hauskern gerade sieht, und schaltet nichts. Alles bleibt zu Hause.
+- **🆘 Notfall-Zettel** (nur Admins): zum Ausdrucken – was tun, wenn der Server weg ist, mit dem Kopie-Passwort.
+
+**Heimserver**
+- **🛟 Kopie außer Haus:** jede Nacht eine **verschlüsselte** Kopie (restic) auf ein eigenes kleines Gerät an einem anderen Ort, z. B. bei der Familie. Das Gerät wählt sich per WireGuard bei deiner FRITZ!Box ein – keine Cloud, kein Abo. Einmal im Monat prüft Hauskern die Kopie und holt testweise eine Datei zurück. Einrichten: ⚙ → 🛟 Kopie außer Haus, das Gerät mit `kopie-geraet-einrichten.sh`.
+- **🔋 USV / Notstrom:** mit einer USV am Server (USB) meldet Hauskern Stromausfall und „Strom wieder da“, bei fast leerem Akku fährt der Server sauber herunter. Einrichten: `bash /opt/hauskern/usv-einrichten.sh`.
+- **NOTFALL-PLAN.md** und `notfall-holen.sh`: Schritt für Schritt, falls zu Hause alles weg ist.
+- Nach dem Update einmal `bash /opt/hauskern/helfer-aktualisieren.sh` ausführen (installiert restic).
+
+**Updates**
+- **Update von GitHub:** Hauskern schaut (wenn du es erlaubst) einmal am Tag auf GitHub nach einer neuen Version und fragt dich, bevor es etwas installiert. Signatur wird wie immer geprüft.
+
 ## Neu in Version 8.20.1: Der richtige Stromzähler ⚡
 
 - **Hauszähler-Erkennung korrigiert:** AVM nennt auch die Steckdosen inzwischen „FRITZ!Smart Energy 200/210“. In 8.20.0 konnte deshalb eine Steckdose (z. B. der 3D-Drucker) als Hauszähler gelten. Jetzt zählt nur ein Smart Energy, das nichts schalten kann – also der Ausleser am Stromzähler.
@@ -989,7 +1051,7 @@ Hängt der Drucker an einer FRITZ!DECT-Steckdose (z. B. DECT 200/210), wähl sie
 | `diagnose.py` | Selbsttest aller Verbindungen |
 | `charts.py` | Diagramme der Verlaufs-Seite |
 | `motion.py` | Bewegungserkennung (Kamera-Ereignisse oder Bildvergleich) |
-| `weather.py` | Wetter (Open-Meteo) und Standort |
+| `weather.py` | Wetter, Luft, Pollen (Open-Meteo) und Standort |
 | `discover.py` | Gerätesuche (mDNS, UPnP, Proben) |
 | `pricing.py` | Druckkosten-Kalkulation |
 | `bambu_files.py` | Filamentverbrauch vom Drucker (FTPS, .3mf) |

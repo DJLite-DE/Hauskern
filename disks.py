@@ -166,6 +166,7 @@ def evaluate(v, kind="HDD"):
     """Werte → Ampel mit Begründungen in einfachen Worten."""
     if not v or all(v.get(k) is None for k in ("passed", "temp", "hours", "realloc", "pending", "life", "media_err")):
         return {"status": "unbekannt", "title": STATUS_TITLE["unbekannt"], "reasons": []}
+    only_passed = v.get("passed") is not None and all(v.get(k) is None for k in ("temp", "hours", "realloc", "pending", "life", "media_err"))
     ssd = kind in ("SSD", "NVMe")
     R = []  # (stufe, text)
 
@@ -204,6 +205,8 @@ def evaluate(v, kind="HDD"):
             good.append(f"Temperatur {t} °C.")
         if life is not None:
             good.append(f"{life} % Lebensdauer übrig.")
+        if only_passed:
+            good = ["Die Platte meldet: alles in Ordnung. Ihr USB-Gehäuse gibt keine weiteren Werte (Temperatur, Betriebsstunden) heraus."]
         return {"status": "gut", "title": STATUS_TITLE["gut"], "reasons": [" ".join(good)]}
     worst = max(R, key=lambda r: STATUS_ORDER[r[0]])[0]
     R.sort(key=lambda r: -STATUS_ORDER[r[0]])
@@ -257,6 +260,23 @@ def smart_file(base, folder=SMART_DIR, now=None):
     return v
 
 
+POWER_MAX_AGE = 15 * 60          # der Zustand wird alle 2 Minuten erneuert – ältere Angaben gelten nicht
+
+
+def power_file(base, folder=SMART_DIR, now=None):
+    """Schlafzustand einer Platte (vom Timer geschrieben, weckt nichts): 'standby' | 'active' | None."""
+    p = os.path.join(folder, f"power-{base}.txt")
+    try:
+        age = (now or time.time()) - os.path.getmtime(p)
+        with open(p, encoding="utf-8") as f:
+            word = (f.read().split() or [""])[0]
+    except OSError:
+        return None
+    if age > POWER_MAX_AGE or word not in ("standby", "active"):
+        return None
+    return word
+
+
 def _collect_parts(node, out):
     for c in node.get("children") or []:
         if c.get("type") in ("part", "crypt", "lvm", "md"):
@@ -265,7 +285,7 @@ def _collect_parts(node, out):
     return out
 
 
-def parse_lsblk(j, smart=smart_file, sys_mounts=("/", "/boot", "/boot/efi", "[SWAP]")):
+def parse_lsblk(j, smart=smart_file, sys_mounts=("/", "/boot", "/boot/efi", "[SWAP]"), power=power_file):
     disks = []
     for d in (j or {}).get("blockdevices") or []:
         if d.get("type") != "disk" or (d.get("name") or "").startswith(("loop", "zram", "ram", "sr")):
@@ -283,6 +303,7 @@ def parse_lsblk(j, smart=smart_file, sys_mounts=("/", "/boot", "/boot/efi", "[SW
                           "free": _int(p.get("fsavail")), "used": _int(p.get("fsused"))})
         system = any(p["mount"] in sys_mounts for p in parts)
         v = smart(d.get("name")) if smart else None
+        pw = power(d.get("name")) if power else None
         vend, mod = (d.get("vendor") or "").strip(), (d.get("model") or "").strip()
         if vend.upper() in ("ATA", "USB", "GENERIC", "") or mod.upper().startswith(vend.upper()):
             vend = ""
@@ -296,7 +317,7 @@ def parse_lsblk(j, smart=smart_file, sys_mounts=("/", "/boot", "/boot/efi", "[SW
                       "dev": d.get("path") or "/dev/" + d.get("name", ""), "name": model, "size": size,
                       "size_text": fmt_size(size), "kind": kind, "conn": _conn_linux(d),
                       "serial": mask_serial(d.get("serial") or (v or {}).get("serial")), "system": system,
-                      "parts": parts, "values": v, "health": evaluate(v, kind)})
+                      "parts": parts, "values": v, "health": evaluate(v, kind), "power": pw})
     return disks
 
 

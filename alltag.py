@@ -208,3 +208,30 @@ def ki_erzaehlen(kcfg, td, extra=None, timeout=60):
             return txt or None
     except (urllib.error.URLError, OSError, ValueError):
         return None
+
+
+def ki_fragen(kcfg, frage, kontext, verlauf=None, timeout=90):
+    """Frage an die lokale KI über das Haus. Sie bekommt NUR den mitgegebenen Kontext (keine Schalt-Rechte).
+    → (antwort, None) oder (None, fehlertext)."""
+    if not kcfg.get("enabled") or not kcfg.get("url"):
+        return None, "Die lokale KI ist aus (⚙ → Alltag & Hausgeist)."
+    sys_txt = ("Du bist der Hausgeist, ein freundlicher Assistent für ein Zuhause. Antworte kurz (höchstens 4 Sätze), "
+               "locker, auf Deutsch, per Du. Nutze NUR die folgenden Fakten über das Haus. Wenn die Antwort dort nicht "
+               "steht, sag ehrlich, dass du es nicht weißt. Du kannst nichts schalten oder ändern.\n\nFAKTEN:\n"
+               + kontext)
+    msgs = [{"role": "system", "content": sys_txt}]
+    for m in (verlauf or [])[-6:]:
+        if m.get("role") in ("user", "assistant") and isinstance(m.get("content"), str):
+            msgs.append({"role": m["role"], "content": m["content"][:1000]})
+    msgs.append({"role": "user", "content": str(frage)[:500]})
+    body = json.dumps({"model": kcfg.get("model") or "qwen2.5:7b", "messages": msgs, "stream": False,
+                       "options": {"temperature": 0.4, "num_predict": 260}}).encode("utf-8")
+    url = str(kcfg["url"]).rstrip("/") + "/api/chat"
+    try:
+        op = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with op.open(urllib.request.Request(url, data=body, headers={"Content-Type": "application/json"}),
+                     timeout=timeout) as r:
+            txt = ((json.loads(r.read() or b"{}").get("message") or {}).get("content") or "").strip()
+            return (txt, None) if txt else (None, "Die KI hat nichts geantwortet.")
+    except (urllib.error.URLError, OSError, ValueError) as e:
+        return None, f"Lokale KI nicht erreichbar ({str(e)[:80]})"

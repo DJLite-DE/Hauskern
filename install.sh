@@ -38,6 +38,7 @@ sudo apt-get update -qq
 sudo apt-get install -y python3 python3-tk ffmpeg xvfb xauth iputils-ping rsync >/dev/null
 echo "==> Für Vorschaubilder im Regal: PDF- und iPhone-Foto-Werkzeuge (optional)"
 sudo apt-get install -y poppler-utils libheif-examples >/dev/null 2>&1 || echo "   (nicht installierbar – das Regal zeigt dann Symbole statt Vorschau)"
+sudo apt-get install -y restic openssh-client >/dev/null 2>&1 || echo "   (restic nicht installierbar – Kopie außer Haus bleibt aus)"
 echo "==> Für die Kamera-Erkennung: OpenCV + NumPy (optional, ca. 100 MB)"
 sudo apt-get install -y python3-opencv python3-numpy >/dev/null 2>&1 \
   || echo "    (nicht verfügbar – Kamera-Erkennung bleibt aus, alles andere läuft)"
@@ -106,28 +107,7 @@ EOF
 echo "==> Platten-Prüfung einrichten (alle 6 Stunden, liest die Selbstdiagnose aller SSDs und Festplatten)"
 sudo apt-get install -y smartmontools >/dev/null 2>&1 || echo "   (smartmontools nicht installierbar – SSD-Prüfung bleibt aus)"
 sudo mkdir -p /usr/local/lib/hauskern /var/lib/hauskern
-sudo tee /usr/local/lib/hauskern/ssd-check.sh >/dev/null <<'SSDSCRIPT'
-#!/bin/sh
-# Schreibt die SMART-Werte jedes Laufwerks als JSON nach /var/lib/hauskern – Hauskern liest sie nur.
-# Schlafende Festplatten werden NICHT geweckt (-n standby) – dann bleiben die letzten Werte stehen.
-# Platten im USB-Gehäuse brauchen oft „-d sat“, das wird automatisch probiert.
-command -v smartctl >/dev/null 2>&1 || exit 0
-for d in $(lsblk -dno NAME,TYPE 2>/dev/null | awk '$2=="disk"{print $1}'); do
-  case "$d" in loop*|zram*|ram*|sr*) continue ;; esac
-  OUT="/var/lib/hauskern/smart-$d.json"
-  smartctl -j -n standby -a "/dev/$d" > "$OUT.tmp" 2>/dev/null; RC=$?
-  if [ $((RC & 2)) -ne 0 ] || ! grep -q '"smart_status"\|"ata_smart_attributes"\|"nvme_smart' "$OUT.tmp" 2>/dev/null; then
-    if grep -q '"power_mode"\|STANDBY\|standby' "$OUT.tmp" 2>/dev/null; then
-      [ -f "$OUT" ] && touch "$OUT"; rm -f "$OUT.tmp"; continue   # schläft – nicht wecken
-    fi
-    smartctl -j -n standby -a -d sat "/dev/$d" > "$OUT.tmp" 2>/dev/null
-  fi
-  mv -f "$OUT.tmp" "$OUT"
-  chmod 644 "$OUT"
-done
-exit 0
-SSDSCRIPT
-sudo chmod 755 /usr/local/lib/hauskern/ssd-check.sh
+sudo install -m 755 "$APPDIR/ssd-check.sh" /usr/local/lib/hauskern/ssd-check.sh
 sudo tee /etc/systemd/system/hauskern-ssd.service >/dev/null <<'SSDUNIT'
 [Unit]
 Description=Hauskern – SSD-Zustand auslesen
@@ -147,6 +127,25 @@ OnUnitActiveSec=6h
 [Install]
 WantedBy=timers.target
 SSDTIMER
+sudo tee /etc/systemd/system/hauskern-power.service >/dev/null <<'PWUNIT'
+[Unit]
+Description=Hauskern – Schlafzustand der Platten ablesen (weckt nichts)
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/lib/hauskern/ssd-check.sh state
+PWUNIT
+sudo tee /etc/systemd/system/hauskern-power.timer >/dev/null <<'PWTIMER'
+[Unit]
+Description=Hauskern – Schlafzustand alle 2 Minuten
+
+[Timer]
+OnBootSec=1min
+OnUnitActiveSec=2min
+
+[Install]
+WantedBy=timers.target
+PWTIMER
 
 echo "==> NAS-Helfer einrichten (Platten einbinden, Freigaben im Heimnetz, Schlafmodus – Hauskern selbst bleibt ohne Admin-Rechte)"
 sudo apt-get install -y samba hdparm parted ntfs-3g exfatprogs >/dev/null 2>&1 \
@@ -198,6 +197,7 @@ sudo systemctl enable --now hauskern-nas.path >/dev/null 2>&1 || true
 sudo systemctl enable hauskern-nas-boot.service >/dev/null 2>&1 || true
 sudo systemctl enable hauskern >/dev/null 2>&1
 sudo systemctl enable --now hauskern-ssd.timer >/dev/null 2>&1 || true
+sudo systemctl enable --now hauskern-power.timer >/dev/null 2>&1 || true
 sudo systemctl start hauskern-ssd.service >/dev/null 2>&1 || true
 sudo systemctl restart hauskern
 

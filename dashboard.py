@@ -3,6 +3,7 @@
 """
 dashboard.py – Kachel-Ansicht „Zuhause“ im Stil von Home Assistant.
 """
+import re
 import math
 import time
 import tkinter as tk
@@ -705,13 +706,39 @@ class Tile(tk.Canvas):
         draw_weather(self, weather_kind(cur["code"], cur.get("day", True)), 46, 46, 24)
         self.create_text(86, 34, text=f"{round(cur['temp'])}°", anchor="w", fill=FG, font=("Segoe UI Semibold", 26))
         self.create_text(86, 64, text=m.get("text", ""), anchor="w", fill=FG, font=("Segoe UI", 10))
-        self.create_text(16, 96, text=m.get("place", ""), anchor="w", fill=MUTED, font=("Segoe UI Semibold", 9))
+        place_id = self.create_text(16, 96, text=m.get("place", ""), anchor="w", fill=MUTED, font=("Segoe UI Semibold", 9))
         self.create_text(16, 116, text=" · ".join(m.get("sub", "").split(" · ")[:2]), anchor="w", fill=MUTED,
                          font=("Segoe UI", 9))
+        rain = (m.get("rain") or "")
+        rain = re.sub(r"Regen beginnt in etwa (\d+) Minuten \((\d\d:\d\d) Uhr\)\.", r"Regen in ~\1 Min. (\2)", rain)
+        rain = re.sub(r"Es regnet – voraussichtlich trocken ab (\d\d:\d\d) Uhr\.", r"Es regnet – trocken ab \1", rain)
+        rain = rain.replace("Es regnet – und die nächsten 2 Stunden bleibt es nass.", "Es regnet – noch 2 Std. nass")
+        rain = rain.replace("Die nächsten 2 Stunden bleibt es trocken.", "Trocken in den nächsten 2 Std.")
         if m.get("warn"):
-            w = m["warn"] if len(m["warn"]) <= 44 else m["warn"][:43] + "…"
+            w = m["warn"] if len(m["warn"]) <= 34 else m["warn"][:33] + "…"
             self.create_text(16, 138, text=w, anchor="w", fill=m.get("warn_color") or AMBER,
                              font=("Segoe UI Semibold", 9))
+        elif rain:
+            r_ = rain if len(rain) <= 34 else rain[:33] + "…"
+            wet = "Regen" in rain or "regnet" in rain
+            self.create_text(16, 138, text=("☂ " if wet else "") + r_, anchor="w", fill=COOL if wet else MUTED,
+                             font=("Segoe UI", 9))
+        # Luftqualität und Pollen hinter dem Ortsnamen (nur wenn Platz ist)
+        air, pol = m.get("air"), (m.get("pollen") or [])
+        bb = self.bbox(place_id) if place_id else None
+        x = (bb[2] if bb else 16) + 12
+        if air and air.get("text") and x < 150:
+            self.create_oval(x, 92, x + 8, 100, fill=air.get("color") or MUTED, outline="")
+            t = self.create_text(x + 13, 96, text=f"Luft {air['text']}", anchor="w", fill=MUTED, font=("Segoe UI", 9))
+            bb = self.bbox(t)
+            x = (bb[2] if bb else x + 70) + 10
+        if pol and pol[0].get("level", 0) >= 2 and x < 150:
+            self.create_text(x, 96, text=f"🌿 {pol[0]['name']} {pol[0]['text']}", anchor="w", fill=AMBER,
+                             font=("Segoe UI", 9))
+        tips = m.get("tips") or []
+        if tips and self.h >= 190:  # in hohen Kacheln zusätzlich ein Haus-Tipp
+            tip = tips[0] if len(tips[0]) <= 36 else tips[0][:35] + "…"
+            self.create_text(16, 160, text=tip, anchor="w", fill=MUTED, font=("Segoe UI", 9))
         days = m.get("days", [])
         if self.w > 300 and days:
             x0 = 250
@@ -1108,7 +1135,7 @@ class Dashboard(ttk.Frame):
         return self.app.cfg.get("tile_names", {}).get(key) or default
 
     def rename(self, key):
-        from tkinter import simpledialog
+        import dialoge as simpledialog
         cur = self.app.cfg.get("tile_names", {}).get(key, "")
         new = simpledialog.askstring("Umbenennen", "Neuer Name (leer = Originalname):", initialvalue=cur, parent=self)
         if new is None:
@@ -1141,7 +1168,7 @@ class Dashboard(ttk.Frame):
         self.layout()
 
     def new_room(self, key):
-        from tkinter import simpledialog
+        import dialoge as simpledialog
         name = simpledialog.askstring("Neuer Raum", "Name des Raums (z. B. Wohnzimmer, Werkstatt):", parent=self)
         if name and name.strip():
             rooms = self.app.cfg.setdefault("rooms", [])
@@ -1173,7 +1200,7 @@ class Dashboard(ttk.Frame):
             if self.image_for(key) is None:
                 self.app.cfg["tile_images"].pop(key, None)
                 self.app.save()
-                from tkinter import messagebox
+                import dialoge as messagebox
                 messagebox.showwarning("Bild", "Das Bild konnte nicht geladen werden. Bitte PNG oder GIF verwenden.")
             self.tiles[key].redraw()
 

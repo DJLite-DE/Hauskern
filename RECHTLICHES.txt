@@ -57,7 +57,8 @@ Einstellungen, Passwörter, Verlauf und Aufnahmen bleiben auf deinem Rechner
 
 Hauskern verbindet sich nur dann mit Diensten im Internet, wenn du die jeweilige Funktion
 nutzt – dann direkt zwischen deinem Rechner und dem Dienst, nach dessen Datenschutzregeln:
-  • Wetter: Open-Meteo (api.open-meteo.com) – dabei wird dein Ort (Koordinaten) übertragen.
+  • Wetter, Luftqualität und Pollen: Open-Meteo (api.open-meteo.com und air-quality-api.open-meteo.com) –
+    dabei wird dein Ort (Koordinaten) übertragen.
   • Ort ungefähr bestimmen (nur wenn kein Ort eingetragen ist): einer der Dienste
     freeipapi.com, ipwho.is, geojs.io oder ipapi.co – dabei sieht der Dienst deine IP-Adresse.
   • Unwetterwarnungen: Deutscher Wetterdienst (maps.dwd.de).

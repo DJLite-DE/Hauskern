@@ -16,6 +16,7 @@ import urllib.parse
 import urllib.request
 
 FORECAST = "https://api.open-meteo.com/v1/forecast"
+AIR = "https://air-quality-api.open-meteo.com/v1/air-quality"   # Luftqualität + Pollen (gleicher Anbieter)
 GEOCODE = "https://geocoding-api.open-meteo.com/v1/search"
 IP_SERVICES = [  # (URL, Feld Breite, Feld Länge, Feld Stadt) – der Reihe nach probiert
     ("https://free.freeipapi.com/api/json", "latitude", "longitude", "cityName"),
@@ -96,7 +97,8 @@ def fetch(lat, lon):
                    "wind_speed_10m,wind_gusts_10m,is_day",
         "hourly": "temperature_2m,precipitation_probability,precipitation,weather_code",
         "daily": "weather_code,temperature_2m_max,temperature_2m_min,precipitation_sum,"
-                 "precipitation_probability_max,sunrise,sunset,wind_gusts_10m_max",
+                 "precipitation_probability_max,sunrise,sunset,wind_gusts_10m_max,uv_index_max",
+        "minutely_15": "precipitation", "forecast_minutely_15": 8,   # Regen-Vorschau: die nächsten 2 Stunden
     })
     try:
         d = _get(f"{FORECAST}?{q}")
@@ -115,11 +117,111 @@ def fetch(lat, lon):
                   "min": dd["temperature_2m_min"][i], "rain": dd["precipitation_sum"][i],
                   "prob": (dd.get("precipitation_probability_max") or [None] * 99)[i],
                   "sunrise": dd["sunrise"][i][-5:], "sunset": dd["sunset"][i][-5:],
-                  "gusts": (dd.get("wind_gusts_10m_max") or [None] * 99)[i]} for i, t in enumerate(dd["time"])]
+                  "gusts": (dd.get("wind_gusts_10m_max") or [None] * 99)[i],
+                  "uv": (dd.get("uv_index_max") or [None] * 99)[i]} for i, t in enumerate(dd["time"])]
     except (KeyError, IndexError, TypeError, ValueError) as e:
         raise WeatherError(f"unerwartete Antwort ({e})")
     cur["raining"] = cur["code"] in RAIN_CODES or cur["precip"] > 0.1
     now = time.time()
     nxt = [x for x in hourly if now - 3600 < x["ts"] <= now + 3600]
     cur["rain_soon"] = any((x["prob"] or 0) >= 60 or x["code"] in RAIN_CODES for x in nxt)
-    return {"current": cur, "hourly": hourly, "daily": daily, "fetched": now}
+    mm = []
+    try:  # Regen in 15-Minuten-Schritten – fehlt es, gibt es nur keine Vorschau
+        m = d.get("minutely_15") or {}
+        mm = [{"ts": _ts(t), "mm": float(m["precipitation"][i] or 0)} for i, t in enumerate(m.get("time") or [])]
+    except (KeyError, IndexError, TypeError, ValueError):
+        mm = []
+    return {"current": cur, "hourly": hourly, "daily": daily, "fetched": now, "minutely": mm,
+            "air": fetch_air(lat, lon)}
+
+
+# --------------------------------------------------------------------------- #
+# Luftqualität, Pollen, Regen-Vorschau, Haus-Tipps
+# --------------------------------------------------------------------------- #
+POLLEN = [("alder_pollen", "Erle"), ("birch_pollen", "Birke"), ("grass_pollen", "Gräser"),
+          ("mugwort_pollen", "Beifuß"), ("ragweed_pollen", "Ambrosia"), ("olive_pollen", "Olive")]
+
+
+def fetch_air(lat, lon):
+    """Luftqualität (EAQI) und Pollen. Fällt der Dienst aus oder gibt es im Winter keine Pollen, bleibt es leer –
+    das Wetter selbst ist davon nie betroffen."""
+    q = urllib.parse.urlencode({
+        "latitude": lat, "longitude": lon, "timezone": "auto",
+        "current": "european_aqi,pm10,pm2_5," + ",".join(k for k, _ in POLLEN)})
+    try:
+        c = _get(f"{AIR}?{q}", 10).get("current") or {}
+    except WeatherError:
+        return {}
+    out = {}
+    for key in ("european_aqi", "pm10", "pm2_5"):
+        if c.get(key) is not None:
+            out[key] = c[key]
+    pol = {name: c[k] for k, name in POLLEN if c.get(k) is not None and c[k] > 0}
+    if pol:
+        out["pollen"] = pol
+    return out
+
+
+def aqi_label(v):
+    """Europäischer Luftqualitätsindex → (Wort, Farbe)."""
+    if v is None:
+        return "", ""
+    for top, txt, col in ((20, "sehr gut", "#3ddc84"), (40, "gut", "#8be08b"), (60, "mäßig", "#ffcc33"),
+                          (80, "schlecht", "#ff9a3c"), (100, "sehr schlecht", "#ff5a4d")):
+        if v <= top:
+            return txt, col
+    return "extrem schlecht", "#b45cff"
+
+
+def pollen_label(v):
+    """Pollen pro m³ → Stufe 1–4 mit Wort (grobe Einteilung, orientiert an gängigen Pollenflug-Skalen)."""
+    if v is None or v < 1:
+        return 0, "keine"
+    for top, lvl, txt in ((10, 1, "gering"), (50, 2, "mäßig"), (200, 3, "hoch")):
+        if v <= top:
+            return lvl, txt
+    return 4, "sehr hoch"
+
+
+def rain_preview(minutely, now=None):
+    """Kurzer Satz zum Regen der nächsten zwei Stunden ('' wenn nichts zu sagen ist)."""
+    now = now or time.time()
+    pts = [x for x in (minutely or []) if x["ts"] >= now - 900]
+    if not pts:
+        return ""
+    wet = [x for x in pts if x["mm"] >= 0.1]
+    if not wet:
+        return "Die nächsten 2 Stunden bleibt es trocken."
+    first = wet[0]
+    mins = max(0, round((first["ts"] - now) / 60))
+    if mins <= 5:
+        dry = next((x for x in pts if x["ts"] > first["ts"] and x["mm"] < 0.1), None)
+        if dry:
+            return f"Es regnet – voraussichtlich trocken ab {time.strftime('%H:%M', time.localtime(dry['ts']))} Uhr."
+        return "Es regnet – und die nächsten 2 Stunden bleibt es nass."
+    return f"Regen beginnt in etwa {mins} Minuten ({time.strftime('%H:%M', time.localtime(first['ts']))} Uhr)."
+
+
+def house_tips(cur, today, air=None, minutely=None):
+    """Praktische Hinweise fürs Haus aus den Wetterdaten (kurze Sätze, höchstens vier)."""
+    tips = []
+    if cur.get("temp") is not None and cur["temp"] <= 1 and today and today.get("min") is not None and today["min"] <= 0:
+        tips.append("🧊 Frostgefahr – Auto-Scheiben, Wasserhähne draußen und Pflanzen schützen.")
+    if today and (today.get("max") or 0) >= 28:
+        tips.append("☀️ Heißer Tag – tagsüber Rollläden zu, abends und nachts lüften.")
+    elif today and (today.get("max") or 99) < 8 and cur.get("hum") is not None:
+        tips.append("🔥 Kalter Tag – Heizung läuft; kurz stoßlüften statt Fenster kippen.")
+    if (cur.get("gusts") or 0) >= 60:
+        tips.append("🌬️ Sturmböen – Sonnenschirm, Gartenmöbel und Fenster sichern.")
+    if cur.get("rain_soon") or cur.get("raining") or any(x["mm"] >= 0.1 for x in (minutely or [])[:8]):
+        tips.append("☂️ Regen im Anmarsch – Fenster zu, Wäsche nicht draußen lassen.")
+    elif (cur.get("hum") or 0) >= 85:
+        tips.append("💧 Draußen sehr feucht – Wäsche trocknet drinnen besser, danach lüften.")
+    if (today or {}).get("uv") is not None and today["uv"] >= 6:
+        tips.append(f"🧴 UV-Index {round(today['uv'])} – Sonnenschutz nicht vergessen.")
+    a = (air or {}).get("european_aqi")
+    if a is not None and a > 60:
+        tips.append("😷 Luftqualität schlecht – Fenster nur kurz öffnen, draußen Anstrengung meiden.")
+    if (air or {}).get("pollen") and max(air["pollen"].values()) >= 50:
+        tips.append("🌼 Starker Pollenflug – abends lüften, Wäsche besser nicht draußen trocknen.")
+    return tips[:4]

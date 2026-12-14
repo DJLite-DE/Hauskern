@@ -18,7 +18,9 @@ import time
 import tkinter as tk
 import webbrowser
 from concurrent.futures import ThreadPoolExecutor
-from tkinter import messagebox, simpledialog, ttk
+from tkinter import ttk
+import dialoge as messagebox  # runde Hauskern-Meldungen (gleiche Aufrufe wie tkinter.messagebox)
+import dialoge as simpledialog
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from fritz_api import FritzClient, FritzError, magic_packet, ping  # noqa: E402
@@ -67,7 +69,7 @@ def _media_keys():
     return KEYS
 
 APP = "Hauskern"
-VERSION = "8.20.1"
+VERSION = "8.23.0"
 OLD_APPS = ("Heimora", "Heimzentrale", "FritzMonitor")  # frühere Namen – Einstellungen werden übernommen
 HERE = os.path.dirname(os.path.abspath(__file__))
 
@@ -800,13 +802,18 @@ class App(tk.Tk):
         self.after(60000, self._weekly_tick)
         self.after(4000, self._lists_tile)
         self.after(90000, self._lists_prune)
+        self.after(8000, self._lists_sync_tick)
         self.after(3000, self._plugins_start)
         self.after(1500, self._integrations_start)
         self.after(20000, lambda: self._health_tick(force=True))
         if os.name != "nt" and "--demo" not in sys.argv:
             self.after(45000, self._waechter_tick)
+            self.after(30000, self._usv_tick)
+            self.after(120000, self._kopie_tick)
         self.after(70000, self._alltag_tick)
         self.after(50000, self._paperless_tick)
+        if not edition.is_family() and not PROBE and "--demo" not in sys.argv:
+            self.after(90000, self._gh_tick)
         if self.instanz:
             self.after(500, self._zeigen_tick)
         if not HEADLESS:
@@ -967,6 +974,11 @@ class App(tk.Tk):
         s.configure("TCheckbutton", background=BG, foreground=FG)
         s.map("TCheckbutton", background=[("active", BG)])
         s.configure("Vertical.TScrollbar", background=CARD2, arrowcolor=MUTED, bordercolor=BG)
+        try:  # runde Knöpfe, Eingabefelder und dünne Scrollbalken (pill.py); bei Problemen bleibt es flach
+            import pill
+            self._pill_imgs = pill.install(s, tk, theme)
+        except Exception:  # noqa: BLE001
+            log.exception("Runder Look nicht möglich")
 
     # ---------------- Aufbau ----------------
     def _build(self):
@@ -2250,7 +2262,7 @@ h1{{font-size:34px;margin:0 0 6px}}p{{font-size:18px;margin:4px 0;color:#444}}
         elif (cur.get("gusts") or 0) >= 60:
             warn = f"Sturmböen bis {round(cur['gusts'])} km/h"
         days = []
-        for i, d in enumerate(w["daily"][:5]):
+        for i, d in enumerate(w["daily"][:7]):
             lt = time.localtime(d["ts"])
             dt_, de = wx.describe(d["code"])
             days.append({"label": "Heute" if i == 0 else ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"][lt.tm_wday],
@@ -2260,9 +2272,23 @@ h1{{font-size:34px;margin:0 0 6px}}p{{font-size:18px;margin:4px 0;color:#444}}
         if al:
             a = al[0]
             warn = f"{a['icon']} {a['headline'].replace('Amtliche ', '')}" + (f" · {a['when']}" if a["when"] else "")
+        # Stunden-Vorschau (die nächsten 12 Stunden), Luft/Pollen, Regen-Vorschau und Haus-Tipps
+        now_ = time.time()
+        hours = [{"t": time.strftime("%H", time.localtime(h["ts"])), "temp": h["temp"], "prob": h.get("prob"),
+                  "emoji": wx.describe(h["code"], 6 <= time.localtime(h["ts"]).tm_hour < 21)[1]}
+                 for h in w["hourly"] if now_ - 1800 <= h["ts"] <= now_ + 12 * 3600][:12]
+        air = w.get("air") or {}
+        aq_txt, aq_col = wx.aqi_label(air.get("european_aqi"))
+        pollen = [{"name": n, "level": wx.pollen_label(v)[0], "text": wx.pollen_label(v)[1]}
+                  for n, v in sorted((air.get("pollen") or {}).items(), key=lambda kv: -kv[1])]
+        today = w["daily"][0] if w["daily"] else {}
         return {"current": cur, "text": txt, "emoji": emoji, "place": self.weather_cfg().get("name") or "",
                 "sub": " · ".join(sub), "warn": warn, "warn_color": al[0]["color"] if al else "",
-                "alerts": al, "days": days,
+                "alerts": al, "days": days, "hours": hours,
+                "air": {"aqi": air.get("european_aqi"), "text": aq_txt, "color": aq_col, "pm10": air.get("pm10"),
+                        "pm25": air.get("pm2_5")} if air.get("european_aqi") is not None else None,
+                "pollen": pollen, "rain": wx.rain_preview(w.get("minutely")),
+                "tips": wx.house_tips(cur, today, air, w.get("minutely")),
                 "updated": time.strftime("%H:%M", time.localtime(w["fetched"]))}
 
     def _weather_tile(self):
@@ -3507,6 +3533,8 @@ h1{{font-size:34px;margin:0 0 6px}}p{{font-size:18px;margin:4px 0;color:#444}}
                 if k in self.cfg:
                     new[k] = self.cfg[k]
             new.pop("nas", None)  # NAS gehört zu den Platten DIESES Rechners – nie vom PC überschreiben
+            import lists as _LS  # Listen entstehen auch am Handy: zusammenführen, nie ersetzen
+            new["lists"] = _LS.merge(self.cfg.get("lists"), incoming.get("lists"))
             # Sicherung ebenso: Ziele wie /mnt/intenso gibt es nur auf dem Server (Fehler bis 8.19.1:
             # „Einstellungen senden“ überschrieb sie mit den Windows-Pfaden des PCs)
             if self.cfg.get("backup") is not None:
@@ -3519,9 +3547,12 @@ h1{{font-size:34px;margin:0 0 6px}}p{{font-size:18px;margin:4px 0;color:#444}}
                 import totp
                 new["web_users"] = totp.merge(new.get("web_users"), self.cfg.get("web_users"))  # 2FA vom Handy bleibt
                 looks_here = {u.get("id"): u.get("look") for u in self.cfg.get("web_users") or [] if u.get("look")}
-                for u in new["web_users"]:  # Aussehen wird am Handy gewählt – der PC überschreibt es nicht
+                order_here = {u.get("id"): u.get("order") for u in self.cfg.get("web_users") or [] if u.get("order")}
+                for u in new["web_users"]:  # Aussehen + Reihenfolge wählt jeder am Handy – der PC überschreibt sie nicht
                     if u.get("id") in looks_here:
                         u["look"] = looks_here[u["id"]]
+                    if u.get("id") in order_here:
+                        u["order"] = order_here[u["id"]]
             import users as _u
             _u.migrate(new)
             new["web_enabled"] = True
@@ -3569,24 +3600,51 @@ h1{{font-size:34px;margin:0 0 6px}}p{{font-size:18px;margin:4px 0;color:#444}}
             ("🛒   Einkaufsliste & Aufgaben", "lists_dialog"), ("🧠   Kamera-Erkennung", "vision_dialog"), ("📞   Anrufliste", "calls_dialog"), ("🧩   Erweiterungen", "plugins_dialog"), ("📱   Aufs Handy", "phone_dialog"), ("🗣   Siri-Kurzbefehle", "siri_dialog"),
             ("🎙   Alexa & Google", "voice_dialog"), ("✉   Push-Nachrichten", "push_dialog"), None,
             ("💽   Speicher & NAS", "nas_open"), ("💾   Sicherung", "backup_dialog"), ("⬆   Updates", "update_dialog"), ("⇄   Heimserver (Pi/Mini-PC)", "pi_dialog"),
-            ("🎨   Aussehen", "look_dialog"), ("✨   Einrichtung", "wizard"), ("📰   Was ist neu?", "whats_new"), None, ("🐞   Problem melden", "bug_dialog"),
+            ("🎨   Aussehen", "look_dialog"), ("✨   Einrichtung", "wizard"), ("📰   Was ist neu?", "whats_new"), None, ("🐞   Problem melden", "bug_dialog"), ("🔍   Was geht ins Internet?", "transparency_dialog"),
             ("📜   Lizenz & Rechtliches", "legal_dialog")] + ([("❤   Hauskern unterstützen", "donate")]
                                                             if not edition.is_family() and edition.DONATE_URL else []) + ([
             ("📨   Meldungen empfangen (für Pascal)", "bug_receive_dialog")] if edition.is_family() else [])
 
-    def _more_menu(self, anchor):
-        """Alle Extras in einem Menü – hält die Seitenleiste auch auf kleinen Bildschirmen übersichtlich."""
-        m = tk.Menu(self, tearoff=0, bg=CARD, fg=FG, activebackground=ACCENT, activeforeground=theme.ON_FG,
-                    font=("Segoe UI", 10), bd=0, relief="flat")
-        for it in self.MORE:
+    MORE_GROUP_NAMES = [("3D-Druck", "🖨"), ("Zuhause", "🏠"), ("Alltag & Handy", "📱"), ("System", "⚙"), ("Hilfe", "💬")]
+
+    def more_groups(self):
+        """MORE (mit Trennlinien) → Gruppen für das runde Mehr-Menü."""
+        groups, cur = [], []
+        for it in self.MORE + [None]:
             if it is None:
-                m.add_separator()
-            else:
-                m.add_command(label=it[0], command=lambda f=it[1]: getattr(self, f)())
-        try:
-            m.tk_popup(anchor.winfo_rootx() + anchor.winfo_width() - 20, anchor.winfo_rooty() - 8)
-        finally:
-            m.grab_release()
+                if cur:
+                    groups.append(cur)
+                cur = []
+                continue
+            label = it[0]
+            icon, _, text = label.partition(" ")
+            cur.append((icon.strip(), text.strip(), it[1]))
+        out = []
+        for i, items in enumerate(groups):
+            name, icon = self.MORE_GROUP_NAMES[i] if i < len(self.MORE_GROUP_NAMES) else (f"Gruppe {i + 1}", "•")
+            out.append((name, icon, items))
+        return out
+
+    def _more_menu(self, anchor):
+        """⋯ Mehr: rundes Zwei-Ebenen-Menü (Gruppen links, Einträge rechts) im Hauskern-Look."""
+        import mehrmenue
+        if getattr(self, "_more_panel", None) is not None and self._more_panel.winfo_exists():
+            self._more_panel.close()
+            return
+        if time.time() - getattr(self, "_more_closed_at", 0) < 0.35:  # derselbe Klick hat es gerade geschlossen
+            return
+        x = anchor.winfo_rootx() + anchor.winfo_width() + 6
+        y = anchor.winfo_rooty() - mehrmenue.H + 60
+
+        def pick(f):
+            self._more_panel = None
+            getattr(self, f)()
+
+        def remember(i):
+            self.cfg["mehr_gruppe"] = i
+
+        self._more_panel = mehrmenue.MehrPanel(self, self.more_groups(), pick, x, y,
+                                               start=int(self.cfg.get("mehr_gruppe", 0) or 0), on_group=remember)
 
     def phone_dialog(self, parent=None):
         from pages import PhoneAccessDialog
@@ -4096,6 +4154,7 @@ h1{{font-size:34px;margin:0 0 6px}}p{{font-size:18px;margin:4px 0;color:#444}}
                 return False, "Unbekannte Aktion"
             self.save()
             self._lists_tile()
+            self.after(150, self._lists_sync_now)
             return True, msg
         return self.main_call(run)
 
@@ -4118,10 +4177,70 @@ h1{{font-size:34px;margin:0 0 6px}}p{{font-size:18px;margin:4px 0;color:#444}}
             self.save()
             self._lists_tile()
 
+    # --- Abgleich PC ↔ Heimserver: Listen gehören beiden, der Stand wird laufend zusammengeführt (lists.merge) ---
+    _lists_sync_busy = False
+
+    def lists_sync_server(self, incoming):
+        """Heimserver (Webserver-Thread): Listenstand vom PC einmischen und den gemeinsamen Stand zurückgeben."""
+        import lists as LS
+
+        def run():
+            cur = self.lists()
+            merged = LS.merge(cur, incoming if isinstance(incoming, dict) else {})
+            if not LS.same(cur, merged):
+                self.cfg["lists"] = merged
+                self.save()
+                self._lists_tile()
+            return {"ok": True, "lists": merged}
+        return self.main_call(run)
+
+    def _lists_sync_tick(self):
+        if not self.stop.is_set():
+            self.after(20000, self._lists_sync_tick)
+        self._lists_sync_now()
+
+    def _lists_sync_now(self):
+        """PC: Listen mit dem Heimserver abgleichen (nur wenn „Der Heimserver übernimmt“ an ist)."""
+        if HEADLESS or not self.cfg.get("satellite") or not self.cfg.get("pi_host") or self._lists_sync_busy:
+            return
+        import copy
+        snap, token = copy.deepcopy(self.lists()), self.update_token()
+        self._lists_sync_busy = True
+
+        def work():
+            try:
+                r = self._pi_request("/api/lists/sync", json.dumps({"lists": snap}).encode(),
+                                     {"X-Hauskern-Token": token}, timeout=8)
+                if r.get("ok") and isinstance(r.get("lists"), dict):
+                    self.results.put(("lists_sync", r["lists"]))
+            except Exception as e:  # noqa: BLE001 – Heimserver aus/älter: später nochmal
+                log.info("Listen-Abgleich mit dem Heimserver: %s", e)
+            finally:
+                self._lists_sync_busy = False
+        threading.Thread(target=work, daemon=True, name="Listen-Abgleich").start()
+
+    def _on_lists_sync(self, merged):
+        import lists as LS
+        cur = self.lists()
+        new = LS.merge(cur, merged)  # zwischenzeitliche Änderungen am PC gehen nicht verloren
+        if LS.same(cur, new):
+            return
+        self.cfg["lists"] = new
+        self.save()
+        self._lists_tile()
+        d = getattr(self, "_lists_dlg", None)
+        try:
+            if d is not None and d.winfo_exists():
+                d.render()
+        except Exception:  # noqa: BLE001
+            pass
+
     def lists_dialog(self):
         from pages import ListsDialog
         d = ListsDialog(self, self)
+        self._lists_dlg = d
         self.wait_window(d)
+        self._lists_dlg = None
 
     # ---------------- Kamera-Erkennung ----------------
     def vision_cfg(self):
@@ -5271,6 +5390,67 @@ h1{{font-size:34px;margin:0 0 6px}}p{{font-size:18px;margin:4px 0;color:#444}}
         txt = alltag.ki_erzaehlen(c["ki"], td, extra) if use_ki else None
         return {"text": txt or alltag.sachlich(td, extra), "ki": bool(txt)}
 
+    def web_notfall(self):
+        """Inhalt für den Notfall-Zettel (nur Admins). Enthält das Kopie-Passwort – zum Ausdrucken gedacht."""
+        import aussenkopie as AK
+        c = AK.cfg_of(self.cfg)
+        ips = sorted(self.local_ips(), key=lambda ip: (not ip.startswith("192.168."), ip))
+        port = self.cfg.get("web_port", 8770)
+        nas = getattr(self, "nas", None)
+        bereiche = []
+        try:
+            bereiche = [f.get("name") for f in nas.cfg.get("folders", [])]
+        except Exception:  # noqa: BLE001
+            pass
+        return {"version": VERSION, "datum": time.strftime("%d.%m.%Y"),
+                "adresse": [f"http://{ip}:{port}" for ip in ips[:2]],
+                "bereiche": bereiche, "sicherungen": self.backups_dir,
+                "kopie": {"an": bool(c.get("enabled")), "ziel": c.get("ziel"), "benutzer": c.get("benutzer"),
+                          "pfad": c.get("pfad"),
+                          "passwort": self.unprotect_secret(c["passwort"]) if c.get("passwort") else ""}}
+
+    def ki_kontext(self):
+        """Was die lokale KI über das Haus wissen darf – nur Lesbares, keine Passwörter oder Adressen."""
+        import alltag
+        z = []
+        try:
+            z.append(alltag.briefing(self._briefing_info(), dt.datetime.now())[1])
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            z.append(self.hausgeist_text(use_ki=False)["text"])
+        except Exception:  # noqa: BLE001
+            pass
+        rep = (self.power_rep or {}).get("total") or {}
+        if rep.get("now_w") is not None:
+            z.append(f"Stromverbrauch gerade: {rep['now_w']:.0f} W")
+        if rep.get("month_eur") is not None:
+            z.append(f"Stromkosten diesen Monat bisher: {rep['month_eur']:.2f} €".replace(".", ","))
+        ws = getattr(self, "_web_state", None) or {}
+        an = [d.get("name") for d in ws.get("smart", []) if d.get("on")]
+        if an:
+            z.append("Gerade eingeschaltet: " + ", ".join(str(x) for x in an[:25]))
+        aus = [d.get("name") for d in ws.get("smart", []) if d.get("switchable") and not d.get("on")]
+        if aus:
+            z.append("Ausgeschaltet: " + ", ".join(str(x) for x in aus[:25]))
+        ps = ws.get("persons", [])
+        if ps:
+            z.append("Zu Hause: " + (", ".join(p["name"] for p in ps if p.get("home")) or "niemand erkannt")
+                     + "; unterwegs: " + (", ".join(p["name"] for p in ps if not p.get("home")) or "niemand"))
+        for p in ws.get("printers", []):
+            z.append(f"3D-Drucker {p.get('name')}: {p.get('state')}")
+        z.append("Heute ist " + dt.datetime.now().strftime("%A, %d.%m.%Y, %H:%M Uhr"))
+        return "\n".join(x for x in z if x)[:6000]
+
+    def ki_frage(self, vals, user=None):
+        import alltag
+        q = str((vals or {}).get("q") or "").strip()
+        if not q:
+            return False, "Bitte eine Frage eingeben"
+        c = alltag.cfg_of(self.cfg)
+        txt, err = alltag.ki_fragen(c["ki"], q, self.ki_kontext(), (vals or {}).get("verlauf"))
+        return (True, txt) if txt else (False, err)
+
     def _hausgeist_send(self):
         r = self.hausgeist_text()
         self.push("hausgeist", "👻 Der Hausgeist erzählt", r["text"], False, None)
@@ -5366,6 +5546,250 @@ h1{{font-size:34px;margin:0 0 6px}}p{{font-size:18px;margin:4px 0;color:#444}}
         return {"ok": True, "total": st.get("total"), "inbox": st.get("inbox"), "port": port,
                 "neu": [d["title"] for d in st.get("neu", [])[:3]]}
 
+    # ---------------- Neue Version von GitHub (nur Consumer) ----------------
+    gh_update = None
+
+    def _gh_tick(self, force=False):
+        if self.stop.is_set():
+            return
+        if not force:
+            self.after(6 * 3600 * 1000, self._gh_tick)
+        if not self.cfg.get("update_github", True) or self.cfg.get("satellite"):
+            return
+        if not force and time.time() - float(self.cfg.get("gh_checked") or 0) < 20 * 3600:
+            return
+        repo = edition.GITHUB_REPO
+
+        def work():
+            import ghupdate
+            try:
+                r = ghupdate.latest(repo)
+            except ghupdate.GhError as e:
+                log.info("Update-Prüfung GitHub: %s", e)
+                return
+            self.results.put(("gh_update", r))
+        threading.Thread(target=work, daemon=True, name="GitHub-Update").start()
+
+    def _on_gh_update(self, r):
+        import ghupdate
+        self.cfg["gh_checked"] = time.time()
+        self.save()
+        if not r or not ghupdate.is_newer(r["version"], VERSION):
+            self.gh_update = None
+            return
+        self.gh_update = r
+        if self.cfg.get("gh_announced") == r["version"]:
+            return
+        self.cfg["gh_announced"] = r["version"]
+        self.save()
+        self.log("App", "Update", f"Version {r['version']} ist auf GitHub erschienen")
+        self.notify("health", f"⬆ Hauskern {r['version']} ist da",
+                    "Am PC unter ⋯ Mehr → Updates oder am Handy unter System installieren.")
+        if not HEADLESS and messagebox.askyesno(
+                APP, f"Hauskern {r['version']} ist erschienen 🎉\n\nJetzt herunterladen und installieren? Die Unterschrift "
+                     f"wird wie immer geprüft, deine Einstellungen bleiben erhalten.", parent=self._update_parent()):
+            self.install_github_update()
+
+    def install_github_update(self, done=None):
+        """Neueste Version von GitHub laden und über den signierten Updater installieren (Hintergrund-Thread)."""
+        r = self.gh_update
+        if not r:
+            return False, "Keine neuere Version bekannt"
+
+        def work():
+            import ghupdate
+            try:
+                data = ghupdate.download(r["url"])
+                ver, saved, n = updater.apply(data, HERE, self.backup_dir, VERSION, require_sig=True)
+            except (ghupdate.GhError, updater.UpdateError, OSError) as e:
+                self.results.put(("gh_install", (False, str(e), done)))
+                return
+            self.results.put(("gh_install", (True, ver, done)))
+        threading.Thread(target=work, daemon=True, name="GitHub-Update laden").start()
+        return True, f"Version {r['version']} wird geladen …"
+
+    def _on_gh_install(self, payload):
+        ok, info, done = payload
+        if not ok:
+            log.warning("GitHub-Update fehlgeschlagen: %s", info)
+            self.log("App", "Update", f"⚠ nicht installiert: {info}")
+            if not HEADLESS:
+                messagebox.showwarning(APP, f"Update nicht installiert:\n{info}", parent=self._update_parent())
+            if done:
+                done(False, info)
+            return
+        self.log("App", APP, f"Version {info} von GitHub installiert (vorher {VERSION})")
+        applog.neustart_grund(f"Update {info} von GitHub (vorher {VERSION})")
+        if done:
+            done(True, info)
+        if HEADLESS:
+            threading.Timer(1.5, lambda: os._exit(0)).start()
+        else:
+            messagebox.showinfo(APP, f"Version {info} ist installiert ✅\n\nHauskern startet jetzt neu.",
+                                parent=self._update_parent())
+            self.restart()
+
+    def transparency_dialog(self):
+        t = self.web_transparenz()
+        lines = [f"{'●' if d['an'] else '○'} {d['name']} → {d['wohin']}\n     {d['was']}" for d in t["dienste"]]
+        messagebox.showinfo("Was geht ins Internet?",
+                            "Hauskern arbeitet lokal. Nur diese Funktionen fragen etwas im Internet an "
+                            "(● = bei dir an):\n\n" + "\n".join(lines) +
+                            "\n\nBleibt zu Hause: " + ", ".join(t["lokal"]) +
+                            ".\n\nKeine Werbung, keine Nutzungsstatistik, kein Konto bei Hauskern.", parent=self)
+
+    def web_transparenz(self):
+        import transparenz
+        return transparenz.liste(self.cfg, edition.is_family(), self.weather_cfg())
+
+    def web_gh_update(self):
+        r = self.gh_update
+        return {"version": r["version"], "page": r.get("page", "")} if r else None
+
+    # ---------------- Kopie außer Haus ----------------
+    kopie_busy = False
+
+    def kopie_pfade(self):
+        import aussenkopie as AK
+        c = AK.cfg_of(self.cfg)
+        pfade = []
+        try:
+            for f in self.nas.cfg.get("folders", []):
+                if f.get("id") in c["bereiche"]:
+                    pfade.append(self.nas.folder_path(f))
+        except Exception:  # noqa: BLE001
+            pass
+        if c.get("hauskern_sicherung"):
+            pfade.append(self.backups_dir)
+        return [p for p in pfade if p]
+
+    def _kopie_tick(self):
+        if self.stop.is_set():
+            return
+        self.after(5 * 60 * 1000, self._kopie_tick)
+        import aussenkopie as AK
+        if AK.faellig(AK.cfg_of(self.cfg)):
+            self.kopie_start("nacht")
+
+    def kopie_start(self, art="hand"):
+        """Kopie im Hintergrund – nachts automatisch, sonst per Knopf."""
+        import aussenkopie as AK
+        if self.kopie_busy:
+            return False
+        c = AK.cfg_of(self.cfg)
+        pw = self.unprotect_secret(c.get("passwort") or "")
+        if not (c.get("ziel") and pw):
+            return False
+        self.kopie_busy = True
+        c2, data, pfade = dict(c), _data_dir(), self.kopie_pfade()
+        now = time.time()
+        do_prune = now - (c.get("last_prune") or 0) > 6.5 * 86400
+        do_test = art == "test" or now - ((c.get("last_test") or {}).get("ts") or 0) > 30 * 86400
+
+        def work():
+            res = {"art": art, "ts": time.time(), "ok": False}
+            try:
+                if art != "test":
+                    res.update(AK.sichern(c2, data, pw, pfade))
+                if do_prune and art != "test":
+                    AK.ausduennen(c2, data, pw)
+                    res["prune"] = True
+                if do_test:
+                    res["test"] = AK.testen(c2, data, pw)
+                res["ok"] = True
+            except AK.KopieFehler as e:
+                res["err"] = str(e)
+            except Exception as e:  # noqa: BLE001
+                log.exception("Kopie außer Haus")
+                res["err"] = str(e)
+            res["dauer"] = int(time.time() - res["ts"])
+            self.results.put(("kopie_done", res))
+        threading.Thread(target=work, daemon=True, name="Kopie").start()
+        return True
+
+    def _on_kopie_done(self, res):
+        import aussenkopie as AK
+        self.kopie_busy = False
+        c = AK.cfg_of(self.cfg)
+        if res.get("test") and res.get("ok"):
+            c["last_test"] = {"ts": res["ts"], "datei": res["test"].get("datei", "")}
+        if res.get("prune"):
+            c["last_prune"] = res["ts"]
+        if res.get("art") != "test" or not res.get("ok"):
+            c["last"] = {k: res.get(k) for k in ("ts", "ok", "err", "neu", "geaendert", "dateien", "hochgeladen",
+                                                  "dauer", "art")}
+        if res.get("ok"):
+            c["fehler_seit"] = 0
+            self.log("App", "Kopie außer Haus", f"fertig ({res.get('neu', 0)} neu, {res.get('geaendert', 0)} geändert)")
+        else:
+            self.log("App", "Kopie außer Haus", "Fehler: " + str(res.get("err")))
+            first = not c.get("fehler_seit")
+            c["fehler_seit"] = c.get("fehler_seit") or res["ts"]
+            # Nicht jede Nacht nerven: beim ersten Fehler und dann, wenn es 3 Tage nicht klappt
+            if first or (res["ts"] - c["fehler_seit"] > 3 * 86400 and not c.get("fehler_gemeldet")):
+                c["fehler_gemeldet"] = not first
+                self.notify("health", "🛟 Kopie außer Haus hat nicht geklappt", str(res.get("err"))[:200], warn=True)
+        if res.get("ok"):
+            c["fehler_gemeldet"] = False
+        self.save()
+
+    def web_kopie(self):
+        import aussenkopie as AK
+        c = AK.cfg_of(self.cfg)
+        if not c.get("enabled"):
+            return None
+        last = c.get("last") or {}
+        return {"busy": self.kopie_busy, "ts": last.get("ts"), "ok": last.get("ok"), "err": last.get("err"),
+                "test": (c.get("last_test") or {}).get("ts")}
+
+    # ---------------- USV (Notstrom) ----------------
+    usv_st, _usv_ob_since, _usv_rb_sent = None, None, 0
+
+    def _usv_tick(self):
+        if self.stop.is_set():
+            return
+        self.after(20000, self._usv_tick)
+        import usv
+        if not usv.available():
+            return
+
+        def work():
+            self.results.put(("usv", usv.read()))
+        threading.Thread(target=work, daemon=True, name="USV").start()
+
+    def _on_usv(self, st):
+        import usv
+        prev = self.usv_st
+        self.usv_st = st
+        if not st:
+            return
+        now = time.time()
+        if st["on_battery"] and self._usv_ob_since is None:
+            self._usv_ob_since = now
+            self.log("App", "USV", "Stromausfall – Server läuft auf Akku")
+            self.notify("health", "⚡ Stromausfall", f"Der Heimserver läuft auf Akku ({int(st['charge'] or 0)} %, "
+                        f"{usv.fmt_runtime(st['runtime_s'])}). Bei fast leerem Akku fährt er sich sauber herunter.",
+                        warn=True)
+        elif not st["on_battery"] and self._usv_ob_since is not None:
+            mins = max(1, int((now - self._usv_ob_since) / 60))
+            self._usv_ob_since = None
+            self.log("App", "USV", f"Strom wieder da (nach {mins} Min.)")
+            self.notify("health", "⚡ Strom ist wieder da", f"Nach {mins} Minuten auf Akku.")
+        if st["low"] and not (prev or {}).get("low"):
+            applog.neustart_grund("USV-Akku fast leer – Server wird heruntergefahren")
+            self.notify("health", "🔋 USV-Akku fast leer", "Der Heimserver fährt jetzt sauber herunter.", warn=True)
+        if st["replace"] and now - self._usv_rb_sent > 7 * 86400:
+            self._usv_rb_sent = now
+            self.notify("health", "🔋 USV-Akku tauschen", "Die USV meldet, dass ihr Akku verbraucht ist.", warn=True)
+
+    def web_usv(self):
+        import usv
+        st = self.usv_st
+        if not st:
+            return None
+        return {"text": st["text"], "charge": st["charge"], "runtime": usv.fmt_runtime(st["runtime_s"]),
+                "on_battery": st["on_battery"], "load": st["load"], "model": st["model"]}
+
     # ---------------- Dienste-Wächter (Heimserver) ----------------
     waechter_res = None
 
@@ -5415,6 +5839,8 @@ h1{{font-size:34px;margin:0 0 6px}}p{{font-size:18px;margin:4px 0;color:#444}}
                 "disk": health.disk_text(h.get("disk")),
                 "problems": [{"level": lv, "title": t, "text": x} for _, lv, t, x in health.problems(h)],
                 "backup_last": b.get("last"), "backup_ok": b.get("last_ok", True),
+                "usv": self.web_usv(),
+                "kopie": self.web_kopie(),
                 "dienste": [{"name": r["name"], "icon": r["icon"], "ok": r["ok"], "info": r["info"],
                              "warn": bool(r.get("warn"))} for r in (self.waechter_res or [])]}
 
@@ -5691,9 +6117,58 @@ h1{{font-size:34px;margin:0 0 6px}}p{{font-size:18px;margin:4px 0;color:#444}}
         if self.cfg.get("web_enabled") and lst and not self.web:
             self.start_web()
 
+    # --- Live-Stream fürs Handy (MJPEG): ein ffmpeg je Kamera, den sich alle Zuschauer teilen ---
+    _live_lock = threading.Lock()
+
+    def live_acquire(self, key):
+        """Webserver-Thread: Live-Stream einer Kamera holen (startet ffmpeg, falls nötig). None → nicht möglich."""
+        kind, _, ident = key.partition(":")
+        e = self.camobjs.get(ident) if kind == "cam" else None
+        url = e and (e.get("sub") or e.get("main"))
+        if not url or not find_ffmpeg():
+            return None
+        with self._live_lock:
+            live = self.__dict__.setdefault("_live", {})
+            L = live.get(key)
+            if not L or not L["s"].running:
+                if L:
+                    L["s"].stop()
+                s = CameraStream(url, fps=10, width=960, codec="mjpeg")
+                if not s.start():
+                    return None
+                L = live[key] = {"s": s, "n": 0, "t": time.time()}
+            L["n"] += 1
+            L["t"] = self._web_cam_demand = time.time()
+            return L["s"]
+
+    def live_release(self, key):
+        with self._live_lock:
+            L = self.__dict__.get("_live", {}).get(key)
+            if L:
+                L["n"] = max(0, L["n"] - 1)
+                L["t"] = time.time()
+
+    def _live_reap(self):
+        """Haupt-Thread (jede Sekunde): Streams ohne Zuschauer nach 10 s beenden – ffmpeg darf nicht ewig laufen."""
+        with self._live_lock:
+            live = self.__dict__.get("_live", {})
+            for key, L in list(live.items()):
+                if L["n"] > 0:
+                    self._web_cam_demand = time.time()
+                if (L["n"] <= 0 and time.time() - L["t"] > 10) or not L["s"].running:
+                    L["s"].stop()
+                    del live[key]
+
+    def _live_active(self, key):
+        L = self.__dict__.get("_live", {}).get(key)
+        return bool(L and L["s"].running and L["n"] > 0)
+
     def cam_png(self, key):
         self._web_cam_demand = time.time()
         kind, _, ident = key.partition(":")
+        L = self.__dict__.get("_live", {}).get(key)
+        if L and L["s"].frame:  # Live-Stream läuft: dessen letztes Bild (JPEG) auch für die Übersicht nutzen
+            return L["s"].frame
         e = self.camobjs.get(ident) if kind == "cam" else None
         if e and e.get("thumb") and e["thumb"].frame:
             return e["thumb"].frame
@@ -5848,6 +6323,7 @@ h1{{font-size:34px;margin:0 0 6px}}p{{font-size:18px;margin:4px 0;color:#444}}
               "guest": self.web_guest(),
               "health": self.web_health(),
               "alltag": self.web_alltag(),
+              "ghup": self.web_gh_update(),
               "paperless": self.web_paperless(),
               "nas": self.nas.summary(),
               "devices": [{k: v for k, v in d.items() if k in ("key", "name", "category", "online", "sub", "children",
@@ -6107,6 +6583,7 @@ h1{{font-size:34px;margin:0 0 6px}}p{{font-size:18px;margin:4px 0;color:#444}}
             self.after(1000, self._cam_tick)
 
     def _cam_tick_inner(self):
+        self._live_reap()
         visible = (self.state() != "withdrawn" and self.page in ("home", "cameras")) or \
             time.time() - self._web_cam_demand < 20
         have_ff = bool(find_ffmpeg()) if self.camobjs else False
@@ -6116,7 +6593,7 @@ h1{{font-size:34px;margin:0 0 6px}}p{{font-size:18px;margin:4px 0;color:#444}}
             if "thumb" not in e:  # unvollständiger Eintrag – überspringen statt alles anzuhalten
                 continue
             key = "cam:" + cid
-            want = visible and have_ff and e.get("sub") and key not in self.camviews
+            want = visible and have_ff and e.get("sub") and key not in self.camviews and not self._live_active(key)
             th = e["thumb"]
             if want and (th is None or (not th.running and now - e["thumb_started"] > 15)):
                 if th:

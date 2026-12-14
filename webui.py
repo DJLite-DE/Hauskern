@@ -446,6 +446,17 @@ class WebServer:
                     if not self._need("power"):
                         return
                     return self._send(200, srv.api.web_power())
+                if u.path == "/api/transparenz" and hasattr(srv.api, "web_transparenz"):
+                    if not self._need():
+                        return
+                    return self._send(200, srv.api.web_transparenz())
+                if u.path == "/api/notfall" and hasattr(srv.api, "web_notfall"):
+                    usr = self._need()
+                    if not usr:
+                        return
+                    if not usr.get("admin"):
+                        return self._send(403, {"error": "Nur für Admins"})
+                    return self._send(200, srv.api.web_notfall())
                 if u.path == "/api/hausgeist" and hasattr(srv.api, "hausgeist_text"):
                     if not self._need("home"):
                         return
@@ -490,7 +501,40 @@ class WebServer:
                         return
                     key = parse_qs(u.query).get("key", [""])[0]
                     png = srv.api.cam_png(key)
+                    if png and png[:2] == b"\xff\xd8":  # läuft gerade ein Live-Stream, kommt ein JPEG
+                        return self._send(200, png, "image/jpeg")
                     return self._send(200, png, "image/png") if png else self._send(204, b"", "image/png")
+                if u.path == "/api/cam.mjpg":
+                    # Live-Bild fürs Handy: ein Dauer-Stream (multipart/x-mixed-replace) statt Einzelbild-Abfragen
+                    if not self._need("cams"):
+                        return
+                    key = parse_qs(u.query).get("key", [""])[0]
+                    s = srv.api.live_acquire(key) if hasattr(srv.api, "live_acquire") else None
+                    if not s:
+                        return self._send(404, {"error": "Live-Bild nicht verfügbar"})
+                    try:
+                        self.send_response(200)
+                        self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=hkframe")
+                        self.send_header("Cache-Control", "no-store")
+                        self.send_header("X-Content-Type-Options", "nosniff")
+                        self.send_header("X-Frame-Options", "DENY")
+                        self.end_headers()
+                        last, t_last = 0, time.time()
+                        while srv.httpd is not None and s.running:
+                            if s.frame and s.frame_no != last:
+                                f, last, t_last = s.frame, s.frame_no, time.time()
+                                self.wfile.write(b"--hkframe\r\nContent-Type: image/jpeg\r\nContent-Length: " +
+                                                 str(len(f)).encode() + b"\r\n\r\n" + f + b"\r\n")
+                                self.wfile.flush()
+                            else:
+                                time.sleep(0.04)
+                                if time.time() - t_last > 20:  # Kamera liefert nichts mehr → Handy fällt auf Einzelbilder zurück
+                                    break
+                    except (OSError, ValueError):
+                        pass  # Handy hat die Ansicht geschlossen
+                    finally:
+                        srv.api.live_release(key)
+                    return
                 self._send(404, {"error": "nicht gefunden"})
 
             do_HEAD = do_GET
@@ -510,6 +554,20 @@ class WebServer:
                     import nasweb
                     if nasweb.handle_post(self, srv, u.path):
                         return
+                if u.path == "/api/ghupdate":
+                    usr = self._need()
+                    if not usr:
+                        return
+                    if not usr.get("admin") or not hasattr(srv.api, "install_github_update"):
+                        return self._send(403, {"error": "Nur für Admins"})
+                    ok, msg = srv.api.install_github_update()
+                    return self._send(200 if ok else 400, {"ok": ok, "msg": msg, "error": None if ok else msg})
+                if u.path == "/api/kichat" and hasattr(srv.api, "ki_frage"):
+                    usr = self._need("home")
+                    if not usr:
+                        return
+                    ok, msg = _call(srv.api.ki_frage, self._body(), usr)
+                    return self._send(200 if ok else 400, {"ok": ok, "msg": msg, "error": None if ok else msg})
                 if u.path == "/api/zaehler":
                     usr = self._need("power")
                     if not usr:
@@ -584,6 +642,14 @@ class WebServer:
                         text = (parse_qs(raw).get("t") or [raw if "=" not in raw else ""])[0]
                     return self._siri(q.get("k", [""])[0] or self.headers.get("X-Hauskern-Key", ""),
                                       text or q.get("t", [""])[0])
+                if u.path == "/api/lists/sync":
+                    # PC gleicht seine Listen mit dem Heimserver ab – gemeinsamer Schlüssel, nur im Heimnetz
+                    tok = getattr(srv.api, "pull_token", lambda: "")()
+                    got = self.headers.get("X-Hauskern-Token", "")
+                    if not tok or not got or not is_local(self._client()) or not hmac.compare_digest(tok, got):
+                        time.sleep(0.5)
+                        return self._send(403, {"error": "Schlüssel falsch"})
+                    return self._send(200, srv.api.lists_sync_server(self._body().get("lists")))
                 if u.path == "/api/lists":
                     usr = self._need("lists", 2)
                     if not usr:
@@ -990,7 +1056,11 @@ function render(){let h=hero()+stats();
  $("#bu").innerHTML="👤"+(S.me&&S.me.name&&S.me.name!="Hauptnutzer"?'<span class="un"> '+esc(S.me.name.length>7?S.me.name.slice(0,6)+"…":S.me.name)+"</span>":"");
  const W=S.weather;if(W){const c=W.current;h+=`<div class="t wide wx" style="margin-top:12px;display:flex;gap:14px;align-items:center;flex-wrap:wrap"><div style="font-size:44px;line-height:1">${W.emoji}</div>
   <div style="flex:1;min-width:150px"><div class="big" style="margin:0;font-size:30px">${Math.round(c.temp)}°</div><div class="n" style="padding:0">${esc(W.text)}</div><div class="s">${esc(W.place)}${W.sub?" · "+esc(W.sub):""}</div>${W.warn?`<div class="s" style="color:${W.warn_color||"var(--amb)"};font-weight:600">${esc(W.warn)}</div>`:""}</div>
-  <div style="display:flex;gap:10px;width:100%;justify-content:space-between">${W.days.map(d=>`<div style="text-align:center;font-size:12px;flex:1"><div class="s" style="margin:0">${esc(d.label)}</div><div style="font-size:20px">${d.emoji}</div><b>${Math.round(d.max)}°</b> <span class="s">${Math.round(d.min)}°</span>${d.prob>=30?`<div style="color:#5ab0ff">💧${d.prob}%</div>`:""}</div>`).join("")}</div></div>`}
+  <div style="display:flex;gap:10px;width:100%;justify-content:space-between">${W.days.map(d=>`<div style="text-align:center;font-size:12px;flex:1"><div class="s" style="margin:0">${esc(d.label)}</div><div style="font-size:20px">${d.emoji}</div><b>${Math.round(d.max)}°</b> <span class="s">${Math.round(d.min)}°</span>${d.prob>=30?`<div style="color:#5ab0ff">💧${d.prob}%</div>`:""}</div>`).join("")}</div>
+  ${W.rain?`<div class="s" style="width:100%;margin:0">☔ ${esc(W.rain)}</div>`:""}
+  ${W.hours&&W.hours.length?`<div style="display:flex;gap:6px;width:100%;overflow-x:auto;padding:2px 0">${W.hours.map(x=>`<div style="text-align:center;font-size:12px;min-width:42px"><div class="s" style="margin:0">${esc(x.t)}</div><div style="font-size:18px">${x.emoji}</div><b>${Math.round(x.temp)}°</b>${x.prob>=30?`<div style="color:#5ab0ff">${x.prob}%</div>`:""}</div>`).join("")}</div>`:""}
+  ${(W.air||(W.pollen&&W.pollen.length))?`<div class="s" style="width:100%;margin:0">${W.air?`🌫 Luft: <b style="color:${W.air.color}">${esc(W.air.text)}</b> (EAQI ${Math.round(W.air.aqi)})`:""}${W.pollen&&W.pollen.length?` · 🌼 Pollen: ${W.pollen.slice(0,3).map(p=>esc(p.name)+" "+esc(p.text)).join(", ")}`:""}</div>`:""}
+  ${(W.tips||[]).map(t=>`<div class="s" style="width:100%;margin:0">${esc(t)}</div>`).join("")}</div>`}
  h+=sec("Personen",S.persons.map(p=>`<div class="t ${p.home?"on":""}">${IB(p.item?"key":(p.home?"home":"user"))}<div class="n">${esc(p.name)}</div><div class="s">${p.home?"seit "+esc(p.since):(p.item?"weg seit ":"unterwegs seit ")+esc(p.since)}</div><div class="big" style="color:${p.home?"var(--ok)":"var(--mut)"}">${p.home?(p.item?"✔ da":"🏠 zu Hause"):(p.item?"weg":"unterwegs")}</div></div>`).join("")+(S.vacation&&R("smart")>=1?vacTile(S.vacation):""));
  const AL=S.alltag||{};const alt=(AL.muell?`<div class="t ${AL.muell.tage<=1?"on":""}"><div class="n">🗑️ Müllabfuhr</div><div class="s">${esc(AL.muell.wann)}</div><div class="big" style="font-size:16px">${esc(AL.muell.was.join(", "))}</div>${AL.muell.tage==1?'<div class="s" style="color:var(--amb)">heute Abend rausstellen</div>':""}</div>`:"")+(AL.hausgeist?`<div class="t" onclick="openGeist()" style="cursor:pointer"><div class="n">👻 Hausgeist</div><div class="s">Was war heute los?</div><div class="big" style="font-size:16px">erzählen lassen ›</div></div>`:"");
  if(S.agenda&&S.agenda.length){let a="",ld=null;for(const e of S.agenda){if(e.day!==ld){a+=`<div class="day">${esc(e.day)}</div>`;ld=e.day}
@@ -1023,7 +1093,18 @@ function render(){let h=hero()+stats();
   ${lv?`<div class="row" style="justify-content:space-between"><span class="big" style="margin:0;color:${d.on?"var(--amb)":"var(--mut)"}">${d.on?d.level+" %":"aus"}</span><span><button class="b" onclick="act({key:'${d.key}',action:'level',value:${Math.max(0,(d.on?d.level:0)-10)}})">−</button> <button class="b" onclick="act({key:'${d.key}',action:'level',value:${Math.min(100,(d.on?d.level:0)+10)}})">+</button></span></div>`:`<div class="big" style="color:${d.power>0.5?"var(--amb)":"var(--fg)"}">${d.power!=null?fmt(d.power)+" W":(d.temp!=null?fmt(d.temp)+" °C":"")}</div>`}</div>`}).join(""));
  const n=S.net||{};h+=sec("Netzwerk",`<div class="t" onclick="openInet()" style="cursor:pointer"><div class="n">Internet</div><div class="s">${n.online?"Online":"Offline"}</div><div class="big" style="font-size:16px">↓ ${esc(n.down||"–")}<br>↑ ${esc(n.up||"–")}</div><div class="s">📋 Protokoll ›</div></div>
   <div class="t"><div class="n">Geräte</div><div class="s">im Heimnetz</div><div class="big">${n.hosts??"–"} online</div></div>`+(S.guest?guestTile(S.guest):"")+(S.devices||[]).map(d=>{const off=(d.children||[]).filter(k=>!k.online).map(k=>k.name);return `<div class="t ${d.online?"on":""}"><div class="n">${esc(d.name)}</div><div class="s">${esc(d.category||"Gerät")}</div><div class="big" style="font-size:16px;color:${d.online?"var(--ok)":"var(--mut)"}">${d.online?"● online":"○ offline"}</div>${(d.children||[]).length||(d.radio||[]).length?`<div class="s" style="${off.length?"color:var(--amb)":""}">${esc(off.length?"⚠ offline: "+off.join(", "):d.sub)}</div>`:""}</div>`}).join("")+(S.wol||[]).map(w=>`<div class="t ${w.online?"on":""}"><div class="n">${esc(w.name)}</div><div class="s">Wake-on-LAN</div>${w.online?'<div class="big" style="color:var(--ok)">● an</div>':(w.busy?'<div class="big" style="color:var(--amb);font-size:16px">weckt …</div>':`<div class="row"><button class="b acc" onclick="act({key:'${w.key}',action:'wake'})">⏻ Aufwecken</button></div>`)}</div>`).join("")+S.wlan.map(w=>`<div class="t ${w.enabled?"on":""}"><button class="sw ${w.enabled?"on":""}" onclick="if(confirm('WLAN ${esc(w.ssid)} (${esc(w.band)}) ${w.enabled?"ausschalten":"einschalten"}?'))act({key:'${w.key}',action:'wlan',value:${!w.enabled}})"></button><div class="n">${esc(w.ssid)}</div><div class="s">${esc(w.box?w.box+" · ":"")}${esc(w.band)}</div><div class="big" style="font-size:16px">${w.clients??"–"} Geräte</div></div>`).join(""));
- $("#main").innerHTML=h||'<p class="s" style="padding:20px">Noch keine Daten – läuft Hauskern auf dem PC?</p>';renderDiag();refreshCams();if(RMK&&document.activeElement!==$("#rmch"))renderRemote()}
+ $("#main").innerHTML=h||'<p class="s" style="padding:20px">Noch keine Daten – läuft Hauskern auf dem PC?</p>';applyOrder();renderDiag();refreshCams();if(RMK&&document.activeElement!==$("#rmch"))renderRemote()}
+function secPairs(){return [...$("#main").querySelectorAll(":scope > h2[id^=sec_]")].map(h=>({h,g:h.nextElementSibling,name:h.firstChild?h.firstChild.textContent.trim():h.id}))}
+function applyOrder(){const O=(S.me&&S.me.order)||[];if(!O.length)return;const P=secPairs();if(P.length<2)return;
+ const last=P[P.length-1].g,after=last?last.nextSibling:null,par=$("#main");const pos=n=>{const i=O.indexOf(n);return i<0?999:i};
+ const sorted=P.map((p,i)=>({p,i})).sort((a,b)=>pos(a.p.name)-pos(b.p.name)||a.i-b.i);for(const {p} of sorted){par.insertBefore(p.h,after);if(p.g)par.insertBefore(p.g,after)}}
+function svOrder(){const cur=secPairs().map(p=>p.name);SV.order=SV.order&&SV.order.length?SV.order.filter(n=>cur.includes(n)).concat(cur.filter(n=>!SV.order.includes(n))):cur;
+ const L=SV.order;const h=`<div class="hint">Lege fest, in welcher Reihenfolge die Bereiche auf deiner Startseite stehen – gilt nur für dich, auf all deinen Geräten.</div>`+
+  L.map((n,i)=>`<div class="li" style="cursor:default"><div class="tx"><div class="tt">${esc(n)}</div></div><button class="b" ${i?"":"disabled"} onclick="ordMove(${i},-1)" aria-label="nach oben">▲</button><button class="b" ${i<L.length-1?"":"disabled"} onclick="ordMove(${i},1)" aria-label="nach unten">▼</button></div>`).join("")+
+  `<div class="btns"><button class="b acc" onclick="ordSave()">Speichern</button><button class="b" onclick="SV.order=[];ordSave(true)">Wie vorgegeben</button></div>`;
+ svShow("↕ Startseite anordnen",h,svOrder)}
+function ordMove(i,d){const L=SV.order,j=i+d;if(j<0||j>=L.length)return;[L[i],L[j]]=[L[j],L[i]];SV.stack.pop();svOrder()}
+async function ordSave(reset){const o=reset?[]:SV.order.slice();if(S&&S.me)S.me.order=o;const j=await aPost("/api/admin",{s:"order",op:"set",values:{order:o}}).catch(()=>null);if(j&&j.msg)toast(j.msg);if(reset)location.reload();else render()}
 let H={id:"",range:0};
 const WDS=["So","Mo","Di","Mi","Do","Fr","Sa"];
 function nf(v,d){return v==null?"–":v.toFixed(d).replace(".",",")}
@@ -1097,7 +1178,13 @@ async function openPower(){$("#pvt").textContent="⚡ Stromkosten";$("#pv").styl
  <div class="r"><span>Trend</span><span style="${d.warn?"color:var(--bad)":""}">${esc(d.trend)}</span></div>${d.standby_w!=null?`<div class="r"><span>Grundlast</span><span>${fmt(d.standby_w)} W · ${ceur(d.standby_eur_year)}/Jahr</span></div>`:""}</div>`).join("");
  $("#pbody").innerHTML=h}
 async function openGeist(){$("#pvt").textContent="👻 Hausgeist";$("#pv").style.display="block";document.body.style.overflow="hidden";$("#pbody").innerHTML='<p class="s" style="padding:20px 0">Der Hausgeist überlegt … 👻</p>';
- try{const r=await (await api("/api/hausgeist")).json();$("#pbody").innerHTML=`<div class="dv" style="margin-top:12px;white-space:pre-line;font-size:15px;line-height:1.5">${esc(r.text)}</div><p class="s">${r.ki?"🧠 erzählt von deiner lokalen KI":"Sachlich aus dem Logbuch – mit lokaler KI (⚙ → Alltag & Hausgeist) erzählt er lockerer."}</p>`}catch(e){$("#pbody").innerHTML='<p class="s">Gerade nicht verfügbar.</p>'}}
+ try{const r=await (await api("/api/hausgeist")).json();$("#pbody").innerHTML=`<div class="dv" style="margin-top:12px;white-space:pre-line;font-size:15px;line-height:1.5">${esc(r.text)}</div><p class="s">${r.ki?"🧠 erzählt von deiner lokalen KI":"Sachlich aus dem Logbuch – mit lokaler KI (⚙ → Alltag & Hausgeist) erzählt er lockerer."}</p>`+(r.ki?`<div class="dv" style="margin-top:12px"><b>💬 Frag den Hausgeist</b><div id="kiv" style="margin-top:8px"></div><div style="display:flex;gap:8px;margin-top:8px"><input id="kiq" placeholder="z. B. Läuft der Trockner noch?" style="flex:1" onkeydown="if(event.key==='Enter')kiAsk()"><button class="b acc" onclick="kiAsk()">Fragen</button></div><p class="s">Er kennt nur, was Hauskern gerade sieht, und schaltet nichts. Alles bleibt bei dir zu Hause.</p></div>`:"")}catch(e){$("#pbody").innerHTML='<p class="s">Gerade nicht verfügbar.</p>'}}
+let kiHist=[];
+async function kiAsk(){const i=$("#kiq"),q=i.value.trim();if(!q)return;i.value="";const v=$("#kiv");
+ v.insertAdjacentHTML("beforeend",`<div style="text-align:right;margin:6px 0"><span style="background:var(--acc);color:#fff;padding:6px 10px;border-radius:14px;display:inline-block">${esc(q)}</span></div><div class="s kiw" style="margin:6px 0">👻 überlegt …</div>`);
+ try{const r=await (await api("/api/kichat",{q,verlauf:kiHist})).json();const w=v.querySelector(".kiw:last-child");const t=r.ok?r.msg:("⚠ "+(r.error||"Fehler"));
+  w.className="";w.style.cssText="margin:6px 0;white-space:pre-line";w.textContent="👻 "+t;if(r.ok){kiHist.push({role:"user",content:q},{role:"assistant",content:r.msg});kiHist=kiHist.slice(-6)}}
+ catch(e){const w=v.querySelector(".kiw:last-child");if(w)w.textContent="⚠ Gerade nicht erreichbar"}}
 async function openInet(days){days=days||30;$("#pvt").textContent="🌐 Internet-Protokoll";$("#pv").style.display="block";document.body.style.overflow="hidden";$("#pbody").innerHTML='<p class="s" style="padding:20px 0">lädt …</p>';
  let I;try{I=await (await api("/api/inet?tage="+days)).json()}catch(e){$("#pbody").innerHTML='<p class="s">Nicht verfügbar.</p>';return}
  const ico={abbruch:"⚠️",neu:"🔄",ip:"🔢",langsam:"🐢"};
@@ -1300,8 +1387,11 @@ async function setLook(v){hkLook(v);if(S&&S.me)S.me.look=v;SV.stack.pop();svLook
  const j=await aPost("/api/admin",{s:"look",op:"set",values:{look:v}}).catch(()=>null);if(j&&j.msg)toast(j.msg)}
 async function svMenu(){SV.stack=[];let h="";
  h+=`<div class="li" onclick="svSection('siri')"><div class="tx"><div class="tt">🗣 Siri-Kurzbefehle</div><div class="su">„Hey Siri, Schreibtisch aus“ – einmal einrichten</div></div><div class="ch">›</div></div>`;
+ h+=`<div class="li" onclick="SV.order=(S.me&&S.me.order)||[];svOrder()"><div class="tx"><div class="tt">↕ Startseite anordnen</div><div class="su">Welche Bereiche oben stehen – zum Beispiel Strom vor Kameras</div></div><div class="ch">›</div></div>`;
  h+=`<div class="li" onclick="svLook()"><div class="tx"><div class="tt">🎨 Aussehen</div><div class="su">${esc(({salbei:"Salbei & Pfirsich",glas:"A · Glas & Licht",klar:"B · Klar & ruhig",bento:"C · Bento bunt",cockpit:"D · Cockpit",apfel:"E · Apfel"})[curLook()]||"")} – such dir deinen Look aus</div></div><div class="ch">›</div></div>`;
  h+=`<div class="li" onclick="svSection('twofa')"><div class="tx"><div class="tt">🔐 Zwei-Faktor-Anmeldung</div><div class="su">${S.me&&S.me.tfa?"✅ an – Code aus der Authenticator-App":"Zusätzlich zur PIN ein Code vom Handy"}</div></div><div class="ch">›</div></div>`;
+ h+=`<div class="li" onclick="closeOv('sv');openNet()"><div class="tx"><div class="tt">🔍 Was geht ins Internet?</div><div class="su">Ehrliche Übersicht: welche Funktion wohin fragt</div></div><div class="ch">›</div></div>`;
+ if(S.me&&S.me.admin)h+=`<div class="li" onclick="closeOv('sv');openNotfall()"><div class="tx"><div class="tt">🆘 Notfall-Zettel</div><div class="su">Zum Ausdrucken: was tun, wenn der Server weg ist – mit Kopie-Passwort</div></div><div class="ch">›</div></div>`;
  h+=`<div class="li" onclick="svSection('bugreport')"><div class="tx"><div class="tt">🐞 Problem melden</div><div class="su">Etwas klappt nicht? Hier melden</div></div><div class="ch">›</div></div>`;
  if(R("automations")>=1){h+=`<div class="li" onclick="autoList()"><div class="tx"><div class="tt">🤖 Automationen</div><div class="su">Wenn … dann … – ansehen${R("automations")>=2?", anlegen und ändern":""}</div></div><div class="ch">›</div></div>`}
  if(S.me&&S.me.admin){SV.menu=SV.menu||await aGet("/api/admin?s=menu");
@@ -1450,12 +1540,28 @@ async function up3mf(inp){const f=inp.files[0];if(!f)return;toast("Lese "+f.name
 function healthTile(){const h=S.health;if(!h||R("system")<1)return"";const bad=h.problems.length,D=h.dienste||[],dn=D.filter(d=>!d.ok);
  const bk=h.backup_last?("💾 Sicherung "+(h.backup_ok?"":"⚠ ")+tShort(h.backup_last)):"💾 noch keine Sicherung";
  return `<div class="t wide"><div class="n">${h.pi?"🍓 "+esc(h.model||"Raspberry Pi"):"🖥 "+esc(h.model||"Heimserver")}</div><div class="s">${esc(h.storage)} · ${String(h.free_gb).replace(".",",")} GB frei${h.disk?" · SSD "+esc(h.disk):""}${h.temp!=null?" · "+String(h.temp).replace(".",",")+" °C":""} · läuft seit ${esc(h.uptime)}</div>
- ${bad||dn.length?h.problems.map(p=>`<div class="s" style="color:var(--${p.level=="bad"?"bad":"amb"});margin-top:4px">${esc(p.title)}</div>`).join("")+dn.map(d=>`<div class="s" style="color:var(--bad);margin-top:4px">${esc(d.icon)} ${esc(d.name)}: ${esc(d.info)}</div>`).join(""):`<div class="big" style="font-size:16px;color:var(--ok)">alles in Ordnung</div>`}${D.length?`<details style="margin-top:6px"><summary class="s">🩺 Dienste: ${D.length-dn.length} von ${D.length} ok</summary>${D.map(d=>`<div class="s" style="margin-top:3px;${d.ok?(d.warn?"color:var(--amb)":""):"color:var(--bad)"}">${d.ok?"✅":"⚠️"} ${esc(d.icon)} ${esc(d.name)} · ${esc(d.info)}</div>`).join("")}</details>`:""}<div class="s" style="margin-top:4px">${bk}</div></div>`}
+ ${bad||dn.length?h.problems.map(p=>`<div class="s" style="color:var(--${p.level=="bad"?"bad":"amb"});margin-top:4px">${esc(p.title)}</div>`).join("")+dn.map(d=>`<div class="s" style="color:var(--bad);margin-top:4px">${esc(d.icon)} ${esc(d.name)}: ${esc(d.info)}</div>`).join(""):`<div class="big" style="font-size:16px;color:var(--ok)">alles in Ordnung</div>`}${D.length?`<details style="margin-top:6px"><summary class="s">🩺 Dienste: ${D.length-dn.length} von ${D.length} ok</summary>${D.map(d=>`<div class="s" style="margin-top:3px;${d.ok?(d.warn?"color:var(--amb)":""):"color:var(--bad)"}">${d.ok?"✅":"⚠️"} ${esc(d.icon)} ${esc(d.name)} · ${esc(d.info)}</div>`).join("")}</details>`:""}${h.kopie?`<div class="s" style="margin-top:4px;${h.kopie.ok===false?"color:var(--bad)":""}">🛟 Kopie außer Haus: ${h.kopie.busy?"läuft gerade …":h.kopie.ts?(h.kopie.ok?"✓ ":"⚠ ")+new Date(h.kopie.ts*1000).toLocaleString("de-DE",{day:"2-digit",month:"2-digit",hour:"2-digit",minute:"2-digit"})+(h.kopie.ok?"":" – "+esc(h.kopie.err||"")):"noch keine"}</div>`:""}${h.usv?`<div class="s" style="margin-top:4px;${h.usv.on_battery?"color:var(--bad);font-weight:600":""}">🔋 USV: ${esc(h.usv.text)}${h.usv.charge!=null?" · Akku "+Math.round(h.usv.charge)+" %":""}${h.usv.on_battery&&h.usv.runtime?" · "+esc(h.usv.runtime):""}</div>`:""}<div class="s" style="margin-top:4px">${bk}</div></div>`}
 function paperTile(){const p=S.paperless;if(!p)return"";const base=location.protocol+"//"+location.hostname+":"+p.port;
  if(!p.ok)return `<div class="t wide"><div class="n">🧾 Dokumente</div><div class="s" style="color:var(--amb)">${esc(p.error)}</div></div>`;
  return `<div class="t wide"><div class="n">🧾 Dokumente <span class="s">· Paperless</span></div><div class="big" style="font-size:18px">${p.total??"–"} Dokumente${p.inbox?` · <span style="color:var(--amb)">${p.inbox} im Posteingang</span>`:""}</div>${p.neu.length?`<div class="s">Neu: ${esc(p.neu.join(" · "))}</div>`:""}
  <form onsubmit="event.preventDefault();const q=this.q.value.trim();window.open('${base}/documents?query='+encodeURIComponent(q),'_blank')" style="display:flex;gap:6px;margin-top:8px"><input name="q" placeholder="Suchen, z. B. Mietvertrag" style="flex:1;min-width:0;padding:9px 12px;border-radius:12px;border:1px solid var(--card2);background:var(--bg);color:var(--fg);font-size:15px"><button class="b">🔍</button></form>
  <a class="s" href="${base}" target="_blank" rel="noopener" style="display:inline-block;margin-top:6px;color:inherit">Paperless öffnen ›</a></div>`}
+function ghTile(){const g=S.ghup;if(!g||!S.me||!S.me.admin)return"";return `<div class="t wide on"><div class="n">⬆ Hauskern ${esc(g.version)} ist da</div><div class="s">Neue Version auf GitHub – die Unterschrift wird vor dem Installieren geprüft</div><div class="row"><button class="b acc" onclick="ghInstall()">Jetzt installieren</button>${g.page?`<a class="b" href="${esc(g.page)}" target="_blank" rel="noopener">Was ist neu?</a>`:""}</div></div>`}
+async function ghInstall(){if(!confirm("Neue Version jetzt installieren? Hauskern startet danach kurz neu."))return;const r=await api("/api/ghupdate",{});let j={};try{j=await r.json()}catch(e){}toast(j.msg||j.error||"Fehler")}
+async function openNotfall(){$("#pvt").textContent="🆘 Notfall-Zettel";$("#pv").style.display="block";document.body.style.overflow="hidden";$("#pbody").innerHTML='<p class="s" style="padding:20px 0">lädt …</p>';
+ try{const n=await (await api("/api/notfall")).json();const k=n.kopie||{};
+  const z=`<h2>🆘 Hauskern – Notfall-Zettel</h2><p>Stand ${esc(n.datum)} · Hauskern ${esc(n.version)}<br>Sicher aufheben – <b>nicht</b> neben dem Server.</p>
+  <h3>Hauskern</h3><p>Adresse im Heimnetz: ${n.adresse.map(esc).join(" oder ")}<br>NAS-Bereiche: ${esc((n.bereiche||[]).join(", ")||"–")}<br>Hauskern-Sicherungen: ${esc(n.sicherungen)}</p>
+  <h3>Kopie außer Haus</h3>${k.ziel?`<p>Gerät: ${esc(k.ziel)} · Benutzer ${esc(k.benutzer)} · Ordner ${esc(k.pfad)}<br>Kopie-Passwort:<br><b style="font-family:monospace;font-size:18px;letter-spacing:1px">${esc(k.passwort||"(noch keins – unter ⚙ → Kopie außer Haus anlegen)")}</b></p>`:`<p>Noch nicht eingerichtet.</p>`}
+  <h3>Was tun?</h3><ol><li><b>Hauskern verstellt:</b> ⚙ → 💾 Sicherung → älteren Stand wiederherstellen.</li><li><b>Server kaputt, Platten ok:</b> neuen Mini-PC, Hauskern mit install.sh installieren, Platten anschließen, neueste Hauskern-Sicherung wiederherstellen.</li><li><b>Eine Platte kaputt:</b> neue Platte, in Hauskern als Ersatz wählen – der Spiegel füllt sie auf.</li><li><b>Alles weg:</b> am Kopie-Gerät <code>sudo bash notfall-holen.sh ${esc(k.pfad||"/srv/kopie/restic")} /zielordner</code> – fragt nach dem Kopie-Passwort.</li></ol>
+  <p>Ausführlich: NOTFALL-PLAN.md im Hauskern-Ordner.</p>`;
+  $("#pbody").innerHTML=`<div class="dv" id="nfz" style="margin-top:12px;line-height:1.45">${z}</div><button class="b acc" style="margin-top:12px" onclick="nfPrint()">🖨 Drucken</button><p class="s">Enthält das Kopie-Passwort – bitte nicht abfotografieren oder verschicken.</p>`}
+ catch(e){$("#pbody").innerHTML='<p class="s">Gerade nicht verfügbar.</p>'}}
+function nfPrint(){const w=window.open("","_blank");if(!w){window.print();return}w.document.write(`<html><head><meta charset="utf-8"><title>Hauskern Notfall-Zettel</title><style>body{font-family:system-ui,sans-serif;margin:24px;color:#111}h2{margin-top:0}</style></head><body>${$("#nfz").innerHTML}</body></html>`);w.document.close();w.focus();setTimeout(()=>w.print(),300)}
+async function openNet(){$("#pvt").textContent="🔍 Was geht ins Internet?";$("#pv").style.display="block";document.body.style.overflow="hidden";$("#pbody").innerHTML='<p class="s" style="padding:20px 0">lädt …</p>';
+ const T=await (await api("/api/transparenz")).json();
+ $("#pbody").innerHTML=`<p class="s" style="margin:12px 2px">Hauskern arbeitet lokal. Nur diese Funktionen fragen etwas im Internet an:</p>`+T.dienste.map(d=>`<div class="dv" style="${d.an?"":"opacity:.55"}"><div style="display:flex;justify-content:space-between;gap:8px"><b>${esc(d.icon)} ${esc(d.name)}</b><span class="s" style="color:${d.an?"var(--amb)":"var(--mut)"}">${d.an?"● an":"○ aus"}</span></div><div class="r"><span>Wohin</span><span>${esc(d.wohin)}</span></div><div class="r"><span>Was</span><span style="text-align:right">${esc(d.was)}</span></div>${d.hinweis?`<div class="s" style="margin-top:4px">${esc(d.hinweis)}</div>`:""}</div>`).join("")+
+ `<h2 style="margin:18px 2px 6px;font-size:16px">🏠 Bleibt bei dir zu Hause</h2><div class="dv">${T.lokal.map(x=>`<div class="r"><span>✓ ${esc(x)}</span></div>`).join("")}</div><p class="s">Keine Werbung, keine Nutzungsstatistik, kein Konto bei Hauskern.</p>`}
 function regalTile(){if(!S.me||!S.me.admin||!S.nas)return"";return `<a class="t wide" href="/regal" style="display:block;color:inherit;text-decoration:none"><div class="n">🗄 Dein Regal</div><div class="s">Dateien auf der Datenplatte ansehen, suchen und ablegen</div><div class="big" style="font-size:16px">öffnen ›</div></a>`}
 function nasTile(){const n=S.nas;if(!n||R("nas")<1)return"";const col={gut:"ok",beobachten:"amb",kritisch:"bad"}[n.worst]||"mut";
  const txt={gut:"alle Platten gesund",beobachten:"Hinweis zu einer Platte",kritisch:"⚠ eine Platte braucht Hilfe"}[n.worst]||"";
@@ -1464,7 +1570,7 @@ function nasTile(){const n=S.nas;if(!n||R("nas")<1)return"";const col={gut:"ok",
 function renderDiag(){checkNews();if(R("system")<1&&R("history")<1&&!S.me){$("#diag").innerHTML="";return}const d=S.diag||{};const c=d.summary;let t=`<div class="t wide"><div class="n">🩺 Diagnose${d.probe?" (Probelauf)":""}</div>`;
  t+=d.running?`<div class="s">läuft … ${esc(d.progress||"")}</div>`:(c?`<div class="s">zuletzt ${esc(d.time_text)}</div><div class="big" style="font-size:18px">${c.ok} ✅ · ${c.warn} ⚠️ · ${c.bad} ❌</div>`:`<div class="s">Prüft FRITZ!Box, Drucker, Kameras, Kalender, Push …</div>`);
  t+=`<div class="row"><button class="b acc" onclick="act({key:'sys:diag',action:'run'})" ${d.running?"disabled":""}>Jetzt prüfen</button>${c&&!d.running?`<button class="b" onclick="showDiag()">Details</button>`:""}</div><div id="dgl"></div></div>`;
- if(R("system")<1)t="";t=healthTile()+regalTile()+(R("nas")>=1?paperTile():"")+nasTile()+t;
+ if(R("system")<1)t="";t=ghTile()+healthTile()+regalTile()+(R("nas")>=1?paperTile():"")+nasTile()+t;
  t=`<div class="t wide" onclick="openLog()" style="cursor:pointer"><div class="n">📜 Logbuch</div><div class="s">Was passiert ist – wer kam und ging, Drucke, Internet, Schaltungen</div><div class="big" style="font-size:16px">Logbuch öffnen ›</div></div>`+t;
  if(R("history"))t=`<div class="t wide" onclick="openHist()"><div class="n">📈 Verlauf</div><div class="s">Internet, Heizung, Steckdosen und Ping als Diagramm</div><div class="big" style="font-size:16px">Diagramme ansehen ›</div></div>`+t;
  if(!$("#diag").dataset.open)$("#diag").innerHTML=sec("System",t)}
@@ -1479,8 +1585,10 @@ function openCam(k){const c=S.cams.find(x=>x.key===k);ovKey=k;$("#ovname").textC
   p+=`<div class="row" style="justify-content:center"><button class="b" onclick="act({key:'${k}',action:'zoom',z:-1},' ')">Zoom −</button><button class="b" onclick="act({key:'${k}',action:'zoom',z:1},' ')">Zoom +</button></div>`;
   if(c.presets&&c.presets.length)p+=`<div class="row" style="justify-content:center">${c.presets.map(x=>`<button class="b" onclick="act({key:'${k}',action:'preset',value:'${esc(x.token)}'},'→ ${esc(x.name)}')">${esc(x.name)}</button>`).join("")}</div>`}
  else p='<div class="s" style="text-align:center">Diese Kamera kann nicht geschwenkt werden</div>';
- $("#ptz").innerHTML=p;const img=$("#ovimg");const tick=()=>{const n=new Image();n.onload=()=>{if(n.naturalWidth)img.src=n.src};n.src="/api/cam?key="+encodeURIComponent(k)+"&t="+Date.now()};tick();clearInterval(camTimer);camTimer=setInterval(tick,1000)}
-function closeCam(){$("#ov").style.display="none";clearInterval(camTimer);ovKey=null}
+ $("#ptz").innerHTML=p;const img=$("#ovimg");const tick=()=>{const n=new Image();n.onload=()=>{if(n.naturalWidth)img.src=n.src};n.src="/api/cam?key="+encodeURIComponent(k)+"&t="+Date.now()};clearInterval(camTimer);
+ const einzel=()=>{img.onerror=null;tick();clearInterval(camTimer);camTimer=setInterval(tick,1000)};
+ if(k.startsWith("cam:")){img.onerror=()=>{if(ovKey===k)einzel()};img.src="/api/cam.mjpg?key="+encodeURIComponent(k)+"&t="+Date.now()}else einzel()}
+function closeCam(){$("#ov").style.display="none";clearInterval(camTimer);ovKey=null;const i=$("#ovimg");i.onerror=null;i.removeAttribute("src")}
 (()=>{let y0=0;addEventListener("scroll",()=>{const y=Math.max(0,scrollY),n=$("#bn");if(!n||Math.abs(y-y0)<8)return;
  n.classList.toggle("weg",y>y0&&y>80&&y+innerHeight<document.documentElement.scrollHeight-8);y0=y},{passive:true})})();
 load();setInterval(load,3000);setInterval(()=>{if(!ovKey)refreshCams()},2500);

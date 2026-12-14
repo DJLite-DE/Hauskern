@@ -32,6 +32,7 @@ ADMIN_SECTIONS = [
     ("weather", "🌦 Wetter", "Ort automatisch oder fest"),
     ("voice", "🎙 Alexa & Google Home", "Was die Sprachassistenten sehen dürfen"),
     ("backup", "💾 Sicherung", "Jede Nacht automatisch – wiederherstellen"),
+    ("kopie", "🛟 Kopie außer Haus", "Verschlüsselt auf ein eigenes Gerät an einem anderen Ort"),
     ("timelapse", "🎬 Zeitraffer", "Videos von Drucken – standardmäßig aus"),
     ("clips", "🎥 Kamera-Aufnahmen", "Speichergrenze – ältere werden automatisch gelöscht"),
     ("vacation", "🏖 Urlaubsmodus", "Licht wie zu Hause, Heizung sparen, Kamera-Push"),
@@ -44,6 +45,7 @@ ADMIN_SECTIONS = [
 ]
 # Bereiche, die auch Nicht-Admins mit passenden Rechten öffnen dürfen: Bereich → (Recht, lesen, ändern)
 SECTION_AREA = {"filament": ("printers", 1, 2), "siri": ("*", 1, 1), "bugreport": ("*", 1, 1), "twofa": ("*", 1, 1), "look": ("*", 1, 1),
+                "order": ("*", 1, 1),
                 "vacation": ("smart", 1, 2),
                 "appliances": ("smart", 1, 2)}
 SETUP_FLOW = ["router", "persons", "printers", "cameras", "push"]
@@ -330,6 +332,19 @@ def post_look(app, op, ident, vals, user):
     u["look"] = v
     app.save()
     return True, "🎨 " + next(x["title"] for x in looks.LIST if x["id"] == v), {}
+
+
+# --- Startseite anordnen (jeder für sich) ------------------------------------ #
+def get_order(app, ident, user=None):
+    return {"order": list((_me(app, user) or {}).get("order") or [])}
+
+
+def post_order(app, op, ident, vals, user):
+    u = _me(app, user)
+    order = [str(x)[:40] for x in (vals.get("order") or []) if str(x).strip()][:30]
+    u["order"] = order
+    app.save()
+    return True, "↕ Startseite gespeichert" if order else "↕ Wieder wie vorgegeben", {}
 
 
 # --- Zwei-Faktor (für jeden angemeldeten Nutzer, nur das eigene Konto) ----- #
@@ -1689,6 +1704,89 @@ def post_waechter(app, op, ident, vals, user):
     c["eigene"] = eig[:20]
     app.save()
     return True, "Gespeichert", {}
+
+
+# --- Kopie außer Haus ------------------------------------------------------------ #
+def get_kopie(app, ident):
+    import aussenkopie as AK
+    c = AK.cfg_of(app.cfg)
+    v = AK.verfuegbar()
+    opts = [(f["id"], f.get("name", f["id"])) for f in app.nas.cfg.get("folders", []) if f.get("id") != "bestand"]
+    last = c.get("last") or {}
+    if not c.get("ziel"):
+        info = "Noch nicht eingerichtet."
+    elif getattr(app, "kopie_busy", False):
+        info = "⏳ Kopie läuft gerade …"
+    elif last.get("ok"):
+        info = (f"✅ Letzte Kopie {time.strftime('%d.%m. %H:%M', time.localtime(last['ts']))}: "
+                f"{last.get('neu', 0)} neu, {last.get('geaendert', 0)} geändert, {_mb(last.get('hochgeladen'))} übertragen")
+    elif last:
+        info = "⚠ Letzter Versuch: " + str(last.get("err"))
+    else:
+        info = "Eingerichtet – die erste Kopie läuft heute Nacht (oder jetzt per Knopf)."
+    t = c.get("last_test") or {}
+    if t.get("ts"):
+        info += f"\n🔎 Rücksicherungs-Test {time.strftime('%d.%m.%Y', time.localtime(t['ts']))} ✅" + (f" ({t['datei']} zurückgeholt)" if t.get("datei") else "")
+    if not (v["restic"] and v["ssh"]):
+        info += "\n⚠ Auf dem Heimserver fehlt noch etwas: bitte  bash /opt/hauskern/helfer-aktualisieren.sh"
+    fields = [F("on", "Jede Nacht eine Kopie außer Haus", "bool"),
+              F("ziel", "Adresse des Geräts", hint="Die WireGuard-Adresse, die das Einrichtungs-Skript am Ende zeigt"),
+              F("benutzer", "Benutzer"), F("pfad", "Ordner auf dem Gerät"),
+              F("port", "SSH-Port", "number"),
+              F("zeit", "Uhrzeit", "time", hint="Nach der NAS-Spiegelung (03:30) – Standard 04:30"),
+              F("bereiche", "Was mit soll", "multi", opts),
+              F("hk", "Hauskern-Sicherungen mitnehmen", "bool")]
+    return _form(fields, {"on": bool(c.get("enabled")), "ziel": c.get("ziel"), "benutzer": c.get("benutzer"),
+                          "pfad": c.get("pfad"), "port": c.get("port"), "zeit": c.get("zeit"),
+                          "bereiche": c.get("bereiche"), "hk": c.get("hauskern_sicherung")},
+                 hint=info + "\nAlles wird VERSCHLÜSSELT übertragen. Das Gerät richtest du mit "
+                             "kopie-geraet-einrichten.sh ein (liegt in /opt/hauskern).",
+                 buttons=[{"op": "key", "label": "🔑 Schlüssel fürs Gerät anzeigen"},
+                          {"op": "pw", "label": "🔒 Kopie-Passwort anzeigen (für den Notfall-Zettel)"},
+                          {"op": "run", "label": "▶ Jetzt sichern"},
+                          {"op": "test", "label": "🔎 Rücksicherung testen"}],
+                 title="Kopie außer Haus")
+
+
+def _mb(b):
+    b = b or 0
+    return f"{b / 1e9:.1f} GB" if b >= 1e9 else f"{b / 1e6:.0f} MB"
+
+
+def post_kopie(app, op, ident, vals, user):
+    import aussenkopie as AK
+    c = AK.cfg_of(app.cfg)
+    if op == "key":
+        try:
+            pub = AK.ensure_key(app.data_dir)
+        except AK.KopieFehler as e:
+            raise Bad(str(e)) from None
+        return True, "Diese EINE Zeile als hauskern.pub aufs Gerät kopieren:\n\n" + pub, {}
+    if not c.get("passwort"):
+        c["passwort"] = app_protect(app, AK.neues_passwort())
+        app.save()
+    if op == "pw":
+        return True, ("Kopie-Passwort – bitte aufschreiben und gut aufheben (Notfall-Zettel). Ohne dieses Passwort "
+                      "kann NIEMAND die Kopie lesen – auch du nicht:\n\n" + app_unprotect(app, c["passwort"])), {}
+    if op in ("run", "test"):
+        if not c.get("ziel"):
+            raise Bad("Bitte zuerst die Adresse des Geräts eintragen und speichern")
+        if not app.kopie_start("test" if op == "test" else "hand"):
+            raise Bad("Läuft schon – bitte kurz warten")
+        return True, "Gestartet – das Ergebnis steht gleich hier (und im Protokoll)", {}
+    ziel = str(vals.get("ziel") or "").strip()
+    if vals.get("on") and not ziel:
+        raise Bad("Bitte die Adresse des Geräts eintragen")
+    try:
+        port = int(vals.get("port") or 22)
+    except ValueError:
+        raise Bad("Port bitte als Zahl") from None
+    c.update(enabled=bool(vals.get("on")), ziel=ziel, benutzer=str(vals.get("benutzer") or "hauskern-kopie").strip(),
+             pfad=str(vals.get("pfad") or "/srv/kopie/restic").strip(), port=port,
+             zeit=str(vals.get("zeit") or "04:30"), bereiche=list(vals.get("bereiche") or []),
+             hauskern_sicherung=bool(vals.get("hk")))
+    app.save()
+    return True, "Gespeichert – das Kopie-Passwort findest du über den Knopf unten", {}
 
 
 # --- Paperless ------------------------------------------------------------------ #
