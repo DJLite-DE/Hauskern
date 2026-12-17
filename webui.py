@@ -314,11 +314,13 @@ class WebServer:
                     return
                 if u.path in ("/", "/index.html"):
                     import looks
-                    return self._send(200, looks.render(PAGE.replace("{{APP}}", srv.api.app_name), self._user()),
+                    import kerni
+                    return self._send(200, looks.render(kerni.einsetzen(PAGE.replace("{{APP}}", srv.api.app_name)), self._user()),
                                       "text/html; charset=utf-8")
                 if u.path in ("/wand", "/wand/"):
                     import wall
-                    return self._send(200, wall.PAGE.replace("{{APP}}", srv.api.app_name), "text/html; charset=utf-8")
+                    import kerni
+                    return self._send(200, kerni.einsetzen(wall.PAGE.replace("{{APP}}", srv.api.app_name)), "text/html; charset=utf-8")
                 if u.path == "/wand.webmanifest":
                     import wall
                     return self._send(200, dict(wall.MANIFEST, name=srv.api.app_name + " Wand"), "application/manifest+json")
@@ -650,6 +652,14 @@ class WebServer:
                         time.sleep(0.5)
                         return self._send(403, {"error": "Schlüssel falsch"})
                     return self._send(200, srv.api.lists_sync_server(self._body().get("lists")))
+                if u.path == "/api/data/sync":
+                    # PC gleicht Kalender, Personen, Filament, Räume … ab (abgleich.py) – gleiche Absicherung wie bei den Listen
+                    tok = getattr(srv.api, "pull_token", lambda: "")()
+                    got = self.headers.get("X-Hauskern-Token", "")
+                    if not tok or not got or not is_local(self._client()) or not hmac.compare_digest(tok, got):
+                        time.sleep(0.5)
+                        return self._send(403, {"error": "Schlüssel falsch"})
+                    return self._send(200, srv.api.data_sync_server(self._body().get("data")))
                 if u.path == "/api/lists":
                     usr = self._need("lists", 2)
                     if not usr:
@@ -941,6 +951,7 @@ button.b.acc{background:linear-gradient(135deg,#5b9bff,#3d7ef0);box-shadow:0 6px
 @media (hover:hover){.t:hover{border-color:rgba(255,255,255,.11)}button.b:hover{filter:brightness(1.12)}}
 @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important;scroll-behavior:auto!important}}
 {{LOOKCSS}}
+{{KERNI_CSS}}
 </style></head><body>
 <div id="login" style="display:none">
   <img src="/icon-512.png" alt=""><h2 style="text-transform:none;color:var(--fg);font-size:22px;letter-spacing:0">{{APP}}</h2>
@@ -971,7 +982,7 @@ button.b.acc{background:linear-gradient(135deg,#5b9bff,#3d7ef0);box-shadow:0 6px
 <main id="main"></main><div id="diag"></div>
 <nav id="bn"><button data-k="start" class="a" onclick="navGo('start')" aria-label="Start">ICON_home<span>Start</span></button><button data-k="geraete" onclick="navGo('geraete')" aria-label="Geräte">ICON_grid<span>Geräte</span></button><button data-k="kameras" onclick="navGo('kameras')" aria-label="Kameras">ICON_video<span>Kameras</span></button><button data-k="verlauf" id="bnv" onclick="navGo('verlauf')" aria-label="Verlauf">ICON_chart<span>Verlauf</span></button><button data-k="mehr" onclick="navGo('mehr')" aria-label="Mehr">ICON_more<span>Mehr</span></button></nav></div>
 <div id="rmv"><div class="top"><b style="font-size:18px;flex:1" id="rmt">📺 Fernbedienung</b><button class="b" onclick="RMK=null;closeOv('rmv')">Fertig</button></div><div class="sb" id="rmbody"></div></div>
-<div id="wxv"><div class="top"><b style="font-size:18px;flex:1">⛈ Unwetterwarnungen</b><button class="b" onclick="closeOv('wxv')">Fertig</button></div><div class="sb" id="wxbody"></div></div>
+<div id="wxv"><div class="top"><b style="font-size:18px;flex:1" id="wxtitle">⛈ Unwetterwarnungen</b><button class="b" onclick="closeOv('wxv')">Fertig</button></div><div class="sb" id="wxbody"></div></div>
 <div id="rcv"><div class="top"><b style="font-size:18px;flex:1" id="rctitle">🎥 Aufnahmen</b><button class="b" onclick="closeOv('rcv')">Fertig</button></div><div class="sb" id="rcbody"></div></div>
 <div id="ov"><img id="ovimg" alt=""><div class="ctl">
   <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;gap:8px"><b id="ovname" style="flex:1"></b><button class="b" onclick="openRec(ovKey)">🎥 Aufnahmen</button><button class="b" onclick="closeCam()">Schließen</button></div>
@@ -1054,7 +1065,7 @@ function render(){let h=hero()+stats();
  if(S.vacation&&S.vacation.active&&R("smart")>=1)h+=`<div class="vacb" ${R("smart")>=2?`onclick="openSec('vacation')"`:""}>🏖 Urlaubsmodus ${esc(S.vacation.text.replace(/^an ?/,""))||"an"}</div>`;
  $("#bh").style.display="none";$("#bc").style.display=R("calc")?"":"none";$("#bs").style.display="none";$("#bnv").style.display=R("history")?"":"none";
  $("#bu").innerHTML="👤"+(S.me&&S.me.name&&S.me.name!="Hauptnutzer"?'<span class="un"> '+esc(S.me.name.length>7?S.me.name.slice(0,6)+"…":S.me.name)+"</span>":"");
- const W=S.weather;if(W){const c=W.current;h+=`<div class="t wide wx" style="margin-top:12px;display:flex;gap:14px;align-items:center;flex-wrap:wrap"><div style="font-size:44px;line-height:1">${W.emoji}</div>
+ const W=S.weather;if(W){const c=W.current;h+=`<div class="t wide wx" onclick="openWx()" style="margin-top:12px;cursor:pointer;display:flex;gap:14px;align-items:center;flex-wrap:wrap"><div style="font-size:44px;line-height:1">${W.emoji}</div>
   <div style="flex:1;min-width:150px"><div class="big" style="margin:0;font-size:30px">${Math.round(c.temp)}°</div><div class="n" style="padding:0">${esc(W.text)}</div><div class="s">${esc(W.place)}${W.sub?" · "+esc(W.sub):""}</div>${W.warn?`<div class="s" style="color:${W.warn_color||"var(--amb)"};font-weight:600">${esc(W.warn)}</div>`:""}</div>
   <div style="display:flex;gap:10px;width:100%;justify-content:space-between">${W.days.map(d=>`<div style="text-align:center;font-size:12px;flex:1"><div class="s" style="margin:0">${esc(d.label)}</div><div style="font-size:20px">${d.emoji}</div><b>${Math.round(d.max)}°</b> <span class="s">${Math.round(d.min)}°</span>${d.prob>=30?`<div style="color:#5ab0ff">💧${d.prob}%</div>`:""}</div>`).join("")}</div>
   ${W.rain?`<div class="s" style="width:100%;margin:0">☔ ${esc(W.rain)}</div>`:""}
@@ -1093,7 +1104,7 @@ function render(){let h=hero()+stats();
   ${lv?`<div class="row" style="justify-content:space-between"><span class="big" style="margin:0;color:${d.on?"var(--amb)":"var(--mut)"}">${d.on?d.level+" %":"aus"}</span><span><button class="b" onclick="act({key:'${d.key}',action:'level',value:${Math.max(0,(d.on?d.level:0)-10)}})">−</button> <button class="b" onclick="act({key:'${d.key}',action:'level',value:${Math.min(100,(d.on?d.level:0)+10)}})">+</button></span></div>`:`<div class="big" style="color:${d.power>0.5?"var(--amb)":"var(--fg)"}">${d.power!=null?fmt(d.power)+" W":(d.temp!=null?fmt(d.temp)+" °C":"")}</div>`}</div>`}).join(""));
  const n=S.net||{};h+=sec("Netzwerk",`<div class="t" onclick="openInet()" style="cursor:pointer"><div class="n">Internet</div><div class="s">${n.online?"Online":"Offline"}</div><div class="big" style="font-size:16px">↓ ${esc(n.down||"–")}<br>↑ ${esc(n.up||"–")}</div><div class="s">📋 Protokoll ›</div></div>
   <div class="t"><div class="n">Geräte</div><div class="s">im Heimnetz</div><div class="big">${n.hosts??"–"} online</div></div>`+(S.guest?guestTile(S.guest):"")+(S.devices||[]).map(d=>{const off=(d.children||[]).filter(k=>!k.online).map(k=>k.name);return `<div class="t ${d.online?"on":""}"><div class="n">${esc(d.name)}</div><div class="s">${esc(d.category||"Gerät")}</div><div class="big" style="font-size:16px;color:${d.online?"var(--ok)":"var(--mut)"}">${d.online?"● online":"○ offline"}</div>${(d.children||[]).length||(d.radio||[]).length?`<div class="s" style="${off.length?"color:var(--amb)":""}">${esc(off.length?"⚠ offline: "+off.join(", "):d.sub)}</div>`:""}</div>`}).join("")+(S.wol||[]).map(w=>`<div class="t ${w.online?"on":""}"><div class="n">${esc(w.name)}</div><div class="s">Wake-on-LAN</div>${w.online?'<div class="big" style="color:var(--ok)">● an</div>':(w.busy?'<div class="big" style="color:var(--amb);font-size:16px">weckt …</div>':`<div class="row"><button class="b acc" onclick="act({key:'${w.key}',action:'wake'})">⏻ Aufwecken</button></div>`)}</div>`).join("")+S.wlan.map(w=>`<div class="t ${w.enabled?"on":""}"><button class="sw ${w.enabled?"on":""}" onclick="if(confirm('WLAN ${esc(w.ssid)} (${esc(w.band)}) ${w.enabled?"ausschalten":"einschalten"}?'))act({key:'${w.key}',action:'wlan',value:${!w.enabled}})"></button><div class="n">${esc(w.ssid)}</div><div class="s">${esc(w.box?w.box+" · ":"")}${esc(w.band)}</div><div class="big" style="font-size:16px">${w.clients??"–"} Geräte</div></div>`).join(""));
- $("#main").innerHTML=h||'<p class="s" style="padding:20px">Noch keine Daten – läuft Hauskern auf dem PC?</p>';applyOrder();renderDiag();refreshCams();if(RMK&&document.activeElement!==$("#rmch"))renderRemote()}
+ $("#main").innerHTML=h||'<p class="s" style="padding:20px">Noch keine Daten – läuft Hauskern auf dem PC?</p>';applyOrder();renderDiag();refreshCams();try{Kerni.tick()}catch(e){}if(RMK&&document.activeElement!==$("#rmch"))renderRemote()}
 function secPairs(){return [...$("#main").querySelectorAll(":scope > h2[id^=sec_]")].map(h=>({h,g:h.nextElementSibling,name:h.firstChild?h.firstChild.textContent.trim():h.id}))}
 function applyOrder(){const O=(S.me&&S.me.order)||[];if(!O.length)return;const P=secPairs();if(P.length<2)return;
  const last=P[P.length-1].g,after=last?last.nextSibling:null,par=$("#main");const pos=n=>{const i=O.indexOf(n);return i<0?999:i};
@@ -1317,7 +1328,19 @@ function renderRemote(){if(!RMK)return;const d=(S.smart||[]).find(x=>x.key==RMK)
  <div class="rm">${RML.map(x=>k.includes(x[0])?`<button class="b ${x[2]||""}" onclick="mkey('${d.key}','${x[0]}')">${x[1]}</button>`:"<span></span>").join("").replace(/(<span><\/span>)+$/,"")}</div>
  <label class="s">Sender direkt wählen</label><div class="chi"><input id="rmch" type="number" inputmode="numeric" placeholder="z. B. 102"><button class="b acc" onclick="const v=$('#rmch').value;if(v)mkey('${d.key}','channel',v)">Umschalten</button></div>
  ${d.media.box=="tv"?'<p class="hint">Reagiert der Fernseher nicht? Im TV-Menü „Virtuelle Fernbedienung“ einschalten.</p>':'<p class="hint">Lautstärke regelt der Fernseher – den kannst du zusätzlich einbinden.</p>'}`}
-function openWxa(){const WA=(S.weather&&S.weather.alerts)||[];$("#wxv").style.display="block";document.body.style.overflow="hidden";
+/* Wetter-Detailseite: 24 Stunden, 7 Tage (Balken), Wind, Luftdruck, Sonne, UV */
+function openWx(){const W=S.weather;if(!W)return;$("#wxtitle").textContent=(W.emoji||"")+" Wetter"+(W.place?" · "+W.place:"");$("#wxv").style.display="block";document.body.style.overflow="hidden";
+ const D=W.detail||{},H=W.hours24||[],Dy=W.days||[];
+ const tmin=Math.min(...H.map(x=>x.temp),0),tmax=Math.max(...H.map(x=>x.temp),1),span=Math.max(1,tmax-tmin);
+ const hrs=H.length?`<div class="vid"><b>Nächste 24 Stunden</b><div style="display:flex;gap:4px;overflow-x:auto;padding:10px 0 2px;align-items:flex-end">${H.map(x=>`<div style="text-align:center;font-size:12px;min-width:44px"><div style="height:60px;position:relative"><div style="position:absolute;left:14px;right:14px;bottom:0;height:${Math.round(8+(x.temp-tmin)/span*50)}px;border-radius:6px;background:linear-gradient(#ffb86b,#ff7a59);opacity:.85"></div></div><b>${Math.round(x.temp)}°</b><div style="font-size:18px">${x.emoji}</div>${x.mm>0.05?`<div style="color:#5ab0ff;height:30px"><div style="margin:2px auto;width:6px;height:${Math.min(24,Math.round(4+x.mm*8))}px;background:#5ab0ff;border-radius:3px"></div></div>`:'<div style="height:30px"></div>'}<div class="s" style="margin:0">${esc(x.t)}</div></div>`).join("")}</div></div>`:"";
+ const dmin=Math.min(...Dy.map(d=>d.min)),dmax=Math.max(...Dy.map(d=>d.max)),ds=Math.max(1,dmax-dmin);
+ const days=Dy.length?`<div class="vid"><b>7 Tage</b>${Dy.map((d,i)=>`<div style="display:flex;align-items:center;gap:8px;margin:8px 0;font-size:14px"><span style="width:34px">${esc(d.label)}</span><span style="font-size:18px;width:26px">${d.emoji}</span><span class="s" style="margin:0;width:28px;text-align:right">${Math.round(d.min)}°</span><span style="flex:1;height:8px;border-radius:4px;background:rgba(127,127,127,.2);position:relative"><i style="position:absolute;top:0;bottom:0;left:${(d.min-dmin)/ds*100}%;right:${100-(d.max-dmin)/ds*100}%;border-radius:4px;background:linear-gradient(90deg,#5ab0ff,#ffb86b)"></i></span><b style="width:30px">${Math.round(d.max)}°</b><span style="width:44px;color:#5ab0ff;font-size:12px">${d.prob>=30?"💧"+d.prob+"%":""}</span></div>`).join("")}</div>`:"";
+ const f=(l,v)=>v===null||v===undefined||v===""?"":`<div style="flex:1;min-width:46%;margin:6px 0"><div class="s" style="margin:0">${l}</div><b style="font-size:17px">${v}</b></div>`;
+ const det=`<div class="vid"><b>Details</b><div style="display:flex;flex-wrap:wrap">${f("Wind",D.wind!=null?Math.round(D.wind)+" km/h "+(D.wind_dir||""):null)}${f("Böen",D.gusts!=null?Math.round(D.gusts)+" km/h":null)}${f("Luftdruck",D.press?D.press+" hPa":null)}${f("Luftfeuchte",D.hum!=null?Math.round(D.hum)+" %":null)}${f("Gefühlt",D.feels!=null?Math.round(D.feels)+"°":null)}${f("UV-Index",D.uv!=null?Math.round(D.uv):null)}${f("Sonnenaufgang",D.sunrise)}${f("Sonnenuntergang",D.sunset)}</div></div>`;
+ const air=(W.air?`<div class="vid"><b>Luft</b><div class="s" style="margin:6px 0 0"><span style="display:inline-block;width:10px;height:10px;border-radius:5px;background:${esc(W.air.color)};margin-right:6px"></span>${esc(W.air.text)}${W.air.pm10!=null?` · Feinstaub PM10 ${Math.round(W.air.pm10)}`:""}</div></div>`:"")+((W.pollen||[]).length?`<div class="vid"><b>🌿 Pollen</b><div class="s" style="margin:6px 0 0">${W.pollen.map(p=>esc(p.name)+" "+esc(p.text)).join(" · ")}</div></div>`:"");
+ const tips=(W.tips||[]).length?`<div class="vid"><b>💡 Tipps fürs Haus</b>${W.tips.map(t=>`<div class="s" style="margin:6px 0 0">${esc(t)}</div>`).join("")}</div>`:"";
+ $("#wxbody").innerHTML=(W.rain?`<div class="vid">☔ ${esc(W.rain)}</div>`:"")+hrs+days+det+air+tips+'<p class="hint">Daten: Open-Meteo. Aktualisiert '+esc(W.updated||"")+' Uhr.</p>'}
+function openWxa(){const WA=(S.weather&&S.weather.alerts)||[];$("#wxtitle").textContent="⛈ Unwetterwarnungen";$("#wxv").style.display="block";document.body.style.overflow="hidden";
  $("#wxbody").innerHTML=(WA.map(a=>`<div class="vid" style="border-left:4px solid ${a.color}"><b>${a.icon} ${esc(a.headline)}</b><div class="s">${esc(a.level_name)}${a.when?" · "+esc(a.when):""}${a.pre?" · Vorabinformation":""}</div>${a.desc?`<p style="margin:8px 0 0;line-height:1.45">${esc(a.desc)}</p>`:""}${a.instr?`<p style="margin:8px 0 0;line-height:1.45;color:var(--amb)">💡 ${esc(a.instr)}</p>`:""}</div>`).join("")||'<p class="hint">Gerade keine Warnungen für deinen Ort. 🌤</p>')+'<p class="hint">Quelle: Deutscher Wetterdienst (amtliche Warnungen für deine Gemeinde).</p>'}
 
 /* ---------- Urlaubsmodus & Waschmaschine ---------- */
@@ -1389,6 +1412,7 @@ async function svMenu(){SV.stack=[];let h="";
  h+=`<div class="li" onclick="svSection('siri')"><div class="tx"><div class="tt">🗣 Siri-Kurzbefehle</div><div class="su">„Hey Siri, Schreibtisch aus“ – einmal einrichten</div></div><div class="ch">›</div></div>`;
  h+=`<div class="li" onclick="SV.order=(S.me&&S.me.order)||[];svOrder()"><div class="tx"><div class="tt">↕ Startseite anordnen</div><div class="su">Welche Bereiche oben stehen – zum Beispiel Strom vor Kameras</div></div><div class="ch">›</div></div>`;
  h+=`<div class="li" onclick="svLook()"><div class="tx"><div class="tt">🎨 Aussehen</div><div class="su">${esc(({salbei:"Salbei & Pfirsich",glas:"A · Glas & Licht",klar:"B · Klar & ruhig",bento:"C · Bento bunt",cockpit:"D · Cockpit",apfel:"E · Apfel"})[curLook()]||"")} – such dir deinen Look aus</div></div><div class="ch">›</div></div>`;
+ h+=`<div class="li" onclick="Kerni.settings()"><div class="tx"><div class="tt">👻 Kerni</div><div class="su">${(()=>{try{return localStorage.getItem("kerni_on")==="true"?"✅ an – schaut vom Rand herein":"Der Hausgeist als kleiner Begleiter – nur auf diesem Handy"}catch(e){return ""}})()}</div></div><div class="ch">›</div></div>`;
  h+=`<div class="li" onclick="svSection('twofa')"><div class="tx"><div class="tt">🔐 Zwei-Faktor-Anmeldung</div><div class="su">${S.me&&S.me.tfa?"✅ an – Code aus der Authenticator-App":"Zusätzlich zur PIN ein Code vom Handy"}</div></div><div class="ch">›</div></div>`;
  h+=`<div class="li" onclick="closeOv('sv');openNet()"><div class="tx"><div class="tt">🔍 Was geht ins Internet?</div><div class="su">Ehrliche Übersicht: welche Funktion wohin fragt</div></div><div class="ch">›</div></div>`;
  if(S.me&&S.me.admin)h+=`<div class="li" onclick="closeOv('sv');openNotfall()"><div class="tx"><div class="tt">🆘 Notfall-Zettel</div><div class="su">Zum Ausdrucken: was tun, wenn der Server weg ist – mit Kopie-Passwort</div></div><div class="ch">›</div></div>`;
@@ -1579,7 +1603,7 @@ async function showDiag(){const r=await api("/api/diag");const d=await r.json();
   h+=`<div class="dg"><span>${ic[x.status]}</span><div><b>${esc(x.name)}</b> <span class="s">${esc(x.detail)}</span>${x.hint&&(x.status=="warn"||x.status=="bad")?`<div class="h w">→ ${esc(x.hint)}</div>`:""}</div></div>`}
  $("#diag").dataset.open="1";$("#dgl").innerHTML=h+`<div class="row"><button class="b" onclick="delete $('#diag').dataset.open;renderDiag()">Zuklappen</button></div>`}
 function setT(k,cur,d){const v=Math.max(8,Math.min(28,(typeof cur==="number"?cur:20)+d));act({key:k,action:"temp",value:v},"Soll "+fmt(v)+" °C")}
-function refreshCams(){document.querySelectorAll("img[data-cam]").forEach(i=>{const u="/api/cam?key="+encodeURIComponent(i.dataset.cam)+"&t="+Date.now();const n=new Image();n.onload=()=>{if(n.naturalWidth){i.src=n.src;camSrc[i.dataset.cam]=n.src}};n.src=u})}
+let camBusy={};function refreshCams(){document.querySelectorAll("img[data-cam]").forEach(i=>{const k=i.dataset.cam;if(camBusy[k])return;camBusy[k]=1;const u="/api/cam?key="+encodeURIComponent(k)+"&t="+Date.now();const n=new Image();n.onload=()=>{camBusy[k]=0;if(n.naturalWidth){i.src=n.src;camSrc[k]=n.src}};n.onerror=()=>{camBusy[k]=0};n.src=u})}
 function openCam(k){const c=S.cams.find(x=>x.key===k);ovKey=k;$("#ovname").textContent=c.name;$("#ov").style.display="flex";
  let p="";if(c.ptz){p=`<div class="pad">${[["↖",-1,1],["↑",0,1],["↗",1,1],["←",-1,0],["⌂",0,0],["→",1,0],["↙",-1,-1],["↓",0,-1],["↘",1,-1]].map(a=>a[1]||a[2]?`<button class="b" onclick="act({key:'${k}',action:'ptz',x:${a[1]},y:${a[2]}},' ')">${a[0]}</button>`:`<button class="b" disabled style="opacity:.4">•</button>`).join("")}</div>`;
   p+=`<div class="row" style="justify-content:center"><button class="b" onclick="act({key:'${k}',action:'zoom',z:-1},' ')">Zoom −</button><button class="b" onclick="act({key:'${k}',action:'zoom',z:1},' ')">Zoom +</button></div>`;
@@ -1591,8 +1615,11 @@ function openCam(k){const c=S.cams.find(x=>x.key===k);ovKey=k;$("#ovname").textC
 function closeCam(){$("#ov").style.display="none";clearInterval(camTimer);ovKey=null;const i=$("#ovimg");i.onerror=null;i.removeAttribute("src")}
 (()=>{let y0=0;addEventListener("scroll",()=>{const y=Math.max(0,scrollY),n=$("#bn");if(!n||Math.abs(y-y0)<8)return;
  n.classList.toggle("weg",y>y0&&y>80&&y+innerHeight<document.documentElement.scrollHeight-8);y0=y},{passive:true})})();
-load();setInterval(load,3000);setInterval(()=>{if(!ovKey)refreshCams()},2500);
-document.addEventListener("visibilitychange",()=>{if(!document.hidden)load()});
+{{KERNI_JS}}
+let camSlow=false;const camTick2=()=>{if(!ovKey&&!document.hidden)refreshCams()};
+load();setInterval(()=>{if(!document.hidden)load()},3000);setInterval(camTick2,1000);  // Übersicht: 1 Bild pro Sekunde, nur solange die Seite zu sehen ist
+document.addEventListener("visibilitychange",()=>{if(!document.hidden){load();camTick2();Kerni.activity()}else if(ovKey&&false)closeCam()});
+Kerni.init({mode:"phone",state:()=>S});
 </script></body></html>
 """
 import looks as _looks  # noqa: E402 – vier Looks (A–D), siehe looks.py

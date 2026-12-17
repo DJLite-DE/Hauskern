@@ -277,6 +277,34 @@ def power_file(base, folder=SMART_DIR, now=None):
     return word
 
 
+def power_periods(base, folder=SMART_DIR, now=None, limit=8):
+    """Wachphasen einer Platte aus powerlog-<platte>.txt: [{"von": ts, "bis": ts|None, "min": Minuten}], neueste zuerst.
+    „bis“ ist None, solange die Platte noch wach ist. Fehlt die Datei, kommt eine leere Liste."""
+    now = now or time.time()
+    try:
+        with open(os.path.join(folder, f"powerlog-{base}.txt"), encoding="utf-8") as f:
+            rows = [l.split() for l in f if l.strip()]
+    except OSError:
+        return []
+    ev = []
+    for r in rows:
+        try:
+            ev.append((int(r[0]), r[1]))
+        except (IndexError, ValueError):
+            continue
+    ev.sort()
+    out, start = [], None
+    for ts, st in ev:
+        if st == "active" and start is None:
+            start = ts
+        elif st == "standby" and start is not None:
+            out.append({"von": start, "bis": ts, "min": max(1, round((ts - start) / 60))})
+            start = None
+    if start is not None:
+        out.append({"von": start, "bis": None, "min": max(1, round((now - start) / 60))})
+    return out[::-1][:limit]
+
+
 def _collect_parts(node, out):
     for c in node.get("children") or []:
         if c.get("type") in ("part", "crypt", "lvm", "md"):
@@ -317,7 +345,8 @@ def parse_lsblk(j, smart=smart_file, sys_mounts=("/", "/boot", "/boot/efi", "[SW
                       "dev": d.get("path") or "/dev/" + d.get("name", ""), "name": model, "size": size,
                       "size_text": fmt_size(size), "kind": kind, "conn": _conn_linux(d),
                       "serial": mask_serial(d.get("serial") or (v or {}).get("serial")), "system": system,
-                      "parts": parts, "values": v, "health": evaluate(v, kind), "power": pw})
+                      "parts": parts, "values": v, "health": evaluate(v, kind), "power": pw,
+                      "awake": power_periods(d.get("name")) if power else []})
     return disks
 
 

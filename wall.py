@@ -44,6 +44,10 @@ PAGE = r"""<!DOCTYPE html><html lang="de"><head><meta charset="utf-8">
 body.night #wrap{filter:brightness(.38)}body.night .day-only{display:none!important}body.night #wrap{grid-template-columns:1fr}body.night #c1{align-items:center;justify-content:center;text-align:center}body.night .wx{justify-content:center}
 #login{position:fixed;inset:0;display:none;align-items:center;justify-content:center;flex-direction:column;gap:3vh;background:var(--bg)}
 #pin{font-size:42px;letter-spacing:.4em;height:52px}.pad{display:grid;grid-template-columns:repeat(3,96px);gap:14px}.pad button{height:84px;border-radius:50%;border:0;background:var(--card2);color:var(--fg);font-size:30px;font-family:inherit}
+{{KERNI_CSS}}
+.cams{display:grid;grid-template-columns:1fr 1fr;gap:.8vw}.cams img{width:100%;border-radius:12px;display:block;background:#000;aspect-ratio:16/9;object-fit:cover}.cams .cn{font-size:clamp(11px,1.1vw,16px);color:var(--mut);margin-top:.3vh}
+#cview{position:fixed;inset:0;z-index:80;background:#000;display:none;align-items:center;justify-content:center}#cview.on{display:flex}#cview img{max-width:100%;max-height:100%}
+#kbtn{cursor:pointer;margin-right:1.2vw;opacity:.7}
 @media (orientation:portrait){#wrap{grid-template-columns:1fr;overflow-y:auto}html,body{overflow:auto}}
 </style></head><body>
 <div id="wrap">
@@ -51,11 +55,11 @@ body.night #wrap{filter:brightness(.38)}body.night .day-only{display:none!import
   <div class="card day-only grow" id="cag"><div class="h">Termine</div><div id="ag"></div></div></div>
  <div class="col day-only"><div class="card"><div class="h">Zuhause</div><div class="ppl" id="ppl"></div></div>
   <div class="card grow" id="clist"><div class="h" id="lh">🛒 Einkaufsliste</div><div id="list"></div></div></div>
- <div class="col day-only"><div class="card" id="cpr"><div class="h">3D-Druck</div><div id="pr"></div></div>
+ <div class="col day-only"><div class="card" id="ccam" style="display:none"><div class="h">Kameras</div><div class="cams" id="cams"></div></div><div class="card" id="cpr"><div class="h">3D-Druck</div><div id="pr"></div></div>
   <div class="card" id="csc"><div class="h">Szenen</div><div class="sc" id="sc"></div></div>
   <div class="card grow" id="cnt"><div class="h">Hinweise</div><div id="nt"></div></div></div>
 </div>
-<div id="foot"></div><div id="toast"></div>
+<div id="foot"><span id="kbtn" onclick="Kerni.settings()">👻 Kerni</span><span id="ftxt"></span></div><div id="toast"></div><div id="cview" onclick="closeCamView()"><img id="cvimg"></div>
 <div id="login"><div style="font-size:22px">🏠 {{APP}} – Wand-Display</div><div class="mut">PIN eingeben (am besten einen eigenen Nutzer „Wand“ anlegen)</div><div id="pin"></div>
  <div class="pad" id="pad"></div></div>
 <script>
@@ -98,15 +102,26 @@ function notes(){const n=[];const C=S.calls;if(C&&C.missed_today)n.push(["b",`�
  (S.printers||[]).forEach(p=>{if(p.state=="FINISH")n.push(["",`✅ ${esc(p.name)}: Druck fertig`])});
  if(S.guest&&S.guest.enabled)n.push(["",`📶 Gast-WLAN ist an`]);
  $("#nt").innerHTML=n.map(x=>`<div class="nt ${x[0]}">${x[1]}</div>`).join("")||'<div class="mut">Alles ruhig 😊</div>'}
-function render(){wx();agenda();people();printers();scenes();notes();renderList();$("#foot").textContent="aktualisiert "+new Date().toLocaleTimeString("de-DE",{hour:"2-digit",minute:"2-digit"})}
+// Kameras: 1 Bild pro Sekunde (kleine Vorschau), Antippen = Live-Stream im Vollbild. Nur sichtbar, wenn der Nutzer Kameras sehen darf.
+let CAMT=null;const CAMURL={};
+function cams(){const C=(S.cams||[]).slice(0,4);const ok=C.length&&R("cams");$("#ccam").style.display=ok?"":"none";if(!ok){clearInterval(CAMT);CAMT=null;return}
+ const box=$("#cams");if(box.dataset.k!==C.map(c=>c.key).join(",")){box.dataset.k=C.map(c=>c.key).join(",");box.innerHTML=C.map(c=>`<div onclick="camView('${c.key}')"><img data-k="${c.key}" alt=""><div class="cn">${esc(c.name)}</div></div>`).join("")}
+ if(!CAMT)CAMT=setInterval(camTick,1000);camTick()}
+async function camTick(){if(document.hidden||document.body.classList.contains("night")||!$("#ccam")||$("#ccam").style.display=="none")return;
+ for(const i of document.querySelectorAll("#cams img[data-k]")){try{const r=await fetch("/api/cam?key="+encodeURIComponent(i.dataset.k)+"&t="+Date.now(),{credentials:"same-origin"});if(r.status!==200)continue;const b=await r.blob();const u=URL.createObjectURL(b);const old=CAMURL[i.dataset.k];i.src=u;CAMURL[i.dataset.k]=u;if(old)setTimeout(()=>URL.revokeObjectURL(old),500)}catch(e){}}}
+function camView(k){$("#cvimg").src="/api/cam.mjpg?key="+encodeURIComponent(k)+"&t="+Date.now();$("#cview").classList.add("on")}
+function closeCamView(){$("#cview").classList.remove("on");$("#cvimg").removeAttribute("src")}
+{{KERNI_JS}}
+function render(){wx();agenda();people();printers();scenes();notes();renderList();$("#ftxt").textContent="aktualisiert "+new Date().toLocaleTimeString("de-DE",{hour:"2-digit",minute:"2-digit"});cams();Kerni.tick()}
 let VER=null;
 async function load(){try{const r=await api("/api/state");if(!r.ok)throw r.status;S=await r.json();if(VER&&S.version&&S.version!==VER)location.reload();VER=S.version;$("#login").style.display="none";render();loadList()}
- catch(e){if(e!=="login")$("#foot").textContent="⚠ keine Verbindung – letzter Stand"}}
+ catch(e){if(e!=="login")$("#ftxt").textContent="⚠ keine Verbindung – letzter Stand"}}
 function showLogin(){$("#login").style.display="flex";pin="";$("#pin").textContent="";
  $("#pad").innerHTML=[1,2,3,4,5,6,7,8,9,"⌫",0,"OK"].map(k=>`<button onclick="pk('${k}')">${k}</button>`).join("")}
 async function pk(k){if(k==="⌫")pin=pin.slice(0,-1);else if(k==="OK"){const r=await fetch("/api/login",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({pin}),credentials:"same-origin"});
   if(r.ok){$("#login").style.display="none";load()}else{const j=await r.json().catch(()=>({}));toast(j.need_code?"Dieser Nutzer hat Zwei-Faktor – fürs Wand-Display bitte einen eigenen Nutzer ohne anlegen":"PIN stimmt nicht");pin=""}}else if(pin.length<12)pin+=k;$("#pin").textContent="•".repeat(pin.length)}
-document.addEventListener("click",()=>{if(document.body.classList.contains("night")){wakeUntil=Date.now()+120000;tick()}},true);
+document.addEventListener("click",()=>{Kerni.activity();if(document.body.classList.contains("night")){wakeUntil=Date.now()+120000;tick()}},true);document.addEventListener("touchstart",()=>Kerni.activity(),{passive:true});
+Kerni.init({mode:"wall",state:()=>S});
 setInterval(()=>{const x=Math.round(Math.random()*12-6),y=Math.round(Math.random()*12-6);$("#wrap").style.transform=`translate(${x}px,${y}px)`},300000);
 tick();setInterval(tick,1000);load();setInterval(load,15000);setTimeout(()=>location.reload(),6*3600*1000);
 </script></body></html>"""

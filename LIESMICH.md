@@ -2,6 +2,32 @@
 
 # Hauskern – dein Zuhause, lokal, an einem Ort
 
+## Neu in Version 8.24.0: Kerni, gleiche Daten überall, Wetter-Detailseite, Kameras flüssiger 👻🔄🌦️📹
+
+**👻 Kerni – der Hausgeist als kleiner Begleiter** (Standard: aus, pro Gerät ein Schalter)
+- **Tablet/Wand:** Kerni (ein Geist mit Hausdach als Hut und leuchtendem Kern am Bauch) wuselt am unteren Rand entlang, ohne Knöpfe zu verdecken. Antippen = er hüpft und sagt etwas – je nach Lage: Druck fertig, Müll morgen, Regen (dann mit Schirm), Temperatur, Tageszeit. Eigene Sprüche kannst du selbst eintragen.
+- **Ruhemodus am Tablet:** nach einstellbarer Zeit ohne Berührung (3–30 Minuten) wird der Bildschirm dunkel: große Uhr, Datum, Kerni schläft. Antippen weckt ihn.
+- **Handy:** Kerni schaut unten rechts herein. Schalter unter ⚙ → 👻 Kerni.
+- **PC:** Kerni taucht nur bei Meldungen kurz in der Bildschirmecke auf (⋯ Mehr → 👻 Kerni).
+
+**🔄 Gleiche Daten auf PC, Heimserver und Handy**
+- Termine-Kalender, Personen, Spulen & Filament, Räume & Kachelnamen, versteckte Kacheln, Geräte, Wake-on-LAN, Urlaubsmodus, Wetter-Ort und Druckkosten werden jetzt abschnittsweise abgeglichen: **der zuletzt geänderte Abschnitt gewinnt**. Wer am Heimserver etwas ändert, sieht es am PC – und umgekehrt. Passwörter, Kameras, Push und Automationen werden bewusst **nicht** automatisch abgeglichen (dafür bleibt „Einstellungen senden“).
+
+**🌦️ Wetter**
+- **Detailseite am Handy:** Wetter-Kachel antippen → nächste 24 Stunden, 7 Tage als Balken, Wind mit Richtung, Böen, Luftdruck, Luftfeuchte, UV, Sonne, Luft & Pollen, Haus-Tipps.
+- Luft und Pollen werden nur noch einmal pro Stunde abgefragt.
+
+**📹 Kameras**
+- Die Kamera-Übersicht am Handy aktualisiert jetzt jede Sekunde (vorher alle 2,5 Sekunden) und pausiert, wenn die Seite nicht sichtbar ist.
+- **Wand-Display:** neue Kamera-Karte mit Vorschau (1 Bild pro Sekunde); Antippen öffnet den Live-Stream im Vollbild.
+
+**💽 Speicher & NAS**
+- **„Wann war die Platte wach?“** – bei jeder Platte stehen die letzten Wachphasen mit Dauer. So findest du heraus, ob etwas die Platte regelmäßig aufweckt.
+- ⚠️ **Einmal am Heimserver ausführen** (damit das Protokoll läuft): `bash /opt/hauskern/helfer-aktualisieren.sh`
+
+**🛠 Unter der Haube**
+- Neuer automatischer Selbsttest vor jedem Build (Syntax, doppelte Namen, Browser-Seiten, Abgleich-Tests).
+
 ## Neu in Version 8.23.0: Platten schlafen sichtbar, Gesundheitswerte auch im USB-Gehäuse, schöneres Wetter 💽😴🌦️
 
 **Speicher & NAS**

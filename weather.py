@@ -94,7 +94,7 @@ def fetch(lat, lon):
     q = urllib.parse.urlencode({
         "latitude": lat, "longitude": lon, "timezone": "auto", "forecast_days": 7,
         "current": "temperature_2m,apparent_temperature,relative_humidity_2m,precipitation,weather_code,"
-                   "wind_speed_10m,wind_gusts_10m,is_day",
+                   "wind_speed_10m,wind_gusts_10m,wind_direction_10m,surface_pressure,is_day",
         "hourly": "temperature_2m,precipitation_probability,precipitation,weather_code",
         "daily": "weather_code,temperature_2m_max,temperature_2m_min,precipitation_sum,"
                  "precipitation_probability_max,sunrise,sunset,wind_gusts_10m_max,uv_index_max",
@@ -108,7 +108,7 @@ def fetch(lat, lon):
         c = d["current"]
         cur = {"temp": c["temperature_2m"], "feels": c.get("apparent_temperature"), "hum": c.get("relative_humidity_2m"),
                "precip": c.get("precipitation") or 0.0, "code": c.get("weather_code", 0), "wind": c.get("wind_speed_10m"),
-               "gusts": c.get("wind_gusts_10m"), "day": bool(c.get("is_day", 1)), "time": _ts(c["time"])}
+               "gusts": c.get("wind_gusts_10m"), "dir": c.get("wind_direction_10m"), "press": c.get("surface_pressure"), "day": bool(c.get("is_day", 1)), "time": _ts(c["time"])}
         h = d["hourly"]
         hourly = [{"ts": _ts(t), "temp": h["temperature_2m"][i], "prob": (h.get("precipitation_probability") or [None] * 999)[i],
                    "precip": h["precipitation"][i], "code": h["weather_code"][i]} for i, t in enumerate(h["time"])]
@@ -132,7 +132,7 @@ def fetch(lat, lon):
     except (KeyError, IndexError, TypeError, ValueError):
         mm = []
     return {"current": cur, "hourly": hourly, "daily": daily, "fetched": now, "minutely": mm,
-            "air": fetch_air(lat, lon)}
+            "air": _air_cached(lat, lon)}
 
 
 # --------------------------------------------------------------------------- #
@@ -140,6 +140,24 @@ def fetch(lat, lon):
 # --------------------------------------------------------------------------- #
 POLLEN = [("alder_pollen", "Erle"), ("birch_pollen", "Birke"), ("grass_pollen", "Gräser"),
           ("mugwort_pollen", "Beifuß"), ("ragweed_pollen", "Ambrosia"), ("olive_pollen", "Olive")]
+
+
+_AIR = {"key": None, "t": 0.0, "v": {}}
+
+
+def _air_cached(lat, lon, max_age=3600):
+    """Luft/Pollen ändern sich langsam: höchstens einmal pro Stunde nachfragen (schont den Dienst und den Akku am Handy)."""
+    key = (round(lat, 2), round(lon, 2))
+    now = time.time()
+    if _AIR["key"] == key and now - _AIR["t"] < max_age and _AIR["v"]:
+        return _AIR["v"]
+    v = fetch_air(lat, lon)
+    if v or _AIR["key"] != key:   # bei Ausfall den alten Wert behalten (gleicher Ort)
+        _AIR.update(key=key, t=now, v=v)
+    elif _AIR["v"]:
+        _AIR["t"] = now - max_age + 300   # in 5 Minuten erneut versuchen
+        return _AIR["v"]
+    return v
 
 
 def fetch_air(lat, lon):

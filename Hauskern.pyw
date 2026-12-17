@@ -69,7 +69,7 @@ def _media_keys():
     return KEYS
 
 APP = "Hauskern"
-VERSION = "8.23.0"
+VERSION = "8.24.0"
 OLD_APPS = ("Heimora", "Heimzentrale", "FritzMonitor")  # frühere Namen – Einstellungen werden übernommen
 HERE = os.path.dirname(os.path.abspath(__file__))
 
@@ -678,6 +678,8 @@ class App(tk.Tk):
         self._style()
 
         self.cfg = load_cfg()
+        import abgleich as _AB  # ab 8.24.0: Abgleich der übrigen Einstellungen PC ↔ Heimserver ↔ Handy
+        self._ab = _AB.Cache(self.cfg)
         self.password = unprotect(self.cfg.get("password", ""))
         self.client = None
         self.jobs = queue.Queue()
@@ -1804,6 +1806,34 @@ h1{{font-size:34px;margin:0 0 6px}}p{{font-size:18px;margin:4px 0;color:#444}}
         if self.cfg.get("notify", {}).get(kind, kind not in NOTIFY_DEFAULT_OFF):
             self.tray.notify(title, text, warn)
         self.push(kind, title, text, warn, image_fn)
+        try:  # Kerni (👻) am PC – nur wenn eingeschaltet, Fehler stören nie
+            if self.cfg.get("kerni_pc"):
+                self.kerni_pc().on_notify(kind, title, text)
+        except Exception:
+            log.debug("Kerni-Hinweis fehlgeschlagen", exc_info=True)
+
+    def kerni_pc(self):
+        if getattr(self, "_kerni_pc", None) is None:
+            import kerni_pc
+            self._kerni_pc = kerni_pc.KerniPC(self)
+        return self._kerni_pc
+
+    def kerni_dialog(self):
+        """⋯ Mehr → 👻 Kerni: der kleine Hausgeist am PC (meldet sich nur bei Hinweisen in der Bildschirmecke)."""
+        an = bool(self.cfg.get("kerni_pc"))
+        if an:
+            if messagebox.askyesno(APP, "Kerni ist an – er meldet sich kurz in der Bildschirmecke, wenn etwas passiert "
+                                        "(Druck fertig, Müll, Tagesgeschichte …).\n\nAusschalten?", parent=self):
+                self.cfg["kerni_pc"] = False
+                self.save()
+                self.kerni_pc().hide()
+            return
+        if messagebox.askyesno(APP, "👻 Kerni ist der kleine Hausgeist von Hauskern.\n\nAm PC taucht er nur kurz in der "
+                                    "Bildschirmecke auf, wenn eine Meldung kommt (Druck fertig, Müll, Tagesgeschichte).\n"
+                                    "Am Tablet (Wand) und am Handy schaltest du ihn dort selbst ein.\n\nEinschalten?", parent=self):
+            self.cfg["kerni_pc"] = True
+            self.save()
+            self.kerni_pc().show("Hallo, ich bin Kerni! 👻 Ich melde mich, wenn was los ist.", "freut")
 
     # ---------------- Navigation ----------------
     PAGE_TITLES = {k: label for k, _, label in NAV if k}
@@ -2277,6 +2307,11 @@ h1{{font-size:34px;margin:0 0 6px}}p{{font-size:18px;margin:4px 0;color:#444}}
         hours = [{"t": time.strftime("%H", time.localtime(h["ts"])), "temp": h["temp"], "prob": h.get("prob"),
                   "emoji": wx.describe(h["code"], 6 <= time.localtime(h["ts"]).tm_hour < 21)[1]}
                  for h in w["hourly"] if now_ - 1800 <= h["ts"] <= now_ + 12 * 3600][:12]
+        hours24 = [{"t": time.strftime("%H", time.localtime(h["ts"])), "temp": h["temp"], "prob": h.get("prob"),
+                    "mm": h.get("precip") or 0, "emoji": wx.describe(h["code"], 6 <= time.localtime(h["ts"]).tm_hour < 21)[1]}
+                   for h in w["hourly"] if now_ - 1800 <= h["ts"] <= now_ + 24 * 3600][:25]
+        _dirs = ["N", "NO", "O", "SO", "S", "SW", "W", "NW"]
+        wind_dir = _dirs[round((cur.get("dir") or 0) / 45) % 8] if cur.get("dir") is not None else ""
         air = w.get("air") or {}
         aq_txt, aq_col = wx.aqi_label(air.get("european_aqi"))
         pollen = [{"name": n, "level": wx.pollen_label(v)[0], "text": wx.pollen_label(v)[1]}
@@ -2284,7 +2319,11 @@ h1{{font-size:34px;margin:0 0 6px}}p{{font-size:18px;margin:4px 0;color:#444}}
         today = w["daily"][0] if w["daily"] else {}
         return {"current": cur, "text": txt, "emoji": emoji, "place": self.weather_cfg().get("name") or "",
                 "sub": " · ".join(sub), "warn": warn, "warn_color": al[0]["color"] if al else "",
-                "alerts": al, "days": days, "hours": hours,
+                "alerts": al, "days": days, "hours": hours, "hours24": hours24,
+                "detail": {"press": round(cur["press"]) if cur.get("press") is not None else None, "wind_dir": wind_dir,
+                           "wind": cur.get("wind"), "gusts": cur.get("gusts"), "hum": cur.get("hum"), "feels": cur.get("feels"),
+                           "uv": today.get("uv"), "sunrise": today.get("sunrise"), "sunset": today.get("sunset"),
+                           "rain": [{"label": d["label"], "mm": (w["daily"][i].get("rain") or 0)} for i, d in enumerate(days)]},
                 "air": {"aqi": air.get("european_aqi"), "text": aq_txt, "color": aq_col, "pm10": air.get("pm10"),
                         "pm25": air.get("pm2_5")} if air.get("european_aqi") is not None else None,
                 "pollen": pollen, "rain": wx.rain_preview(w.get("minutely")),
@@ -3533,6 +3572,13 @@ h1{{font-size:34px;margin:0 0 6px}}p{{font-size:18px;margin:4px 0;color:#444}}
                 if k in self.cfg:
                     new[k] = self.cfg[k]
             new.pop("nas", None)  # NAS gehört zu den Platten DIESES Rechners – nie vom PC überschreiben
+            _m = dict(self.cfg.get("_mod") or {})  # Zeitstempel des Abgleichs: je Bereich der jüngere
+            for _k, _v in (incoming.get("_mod") or {}).items():
+                try:
+                    _m[_k] = max(float(_v), float(_m.get(_k) or 0))
+                except (TypeError, ValueError):
+                    pass
+            new["_mod"] = _m
             import lists as _LS  # Listen entstehen auch am Handy: zusammenführen, nie ersetzen
             new["lists"] = _LS.merge(self.cfg.get("lists"), incoming.get("lists"))
             # Sicherung ebenso: Ziele wie /mnt/intenso gibt es nur auf dem Server (Fehler bis 8.19.1:
@@ -3600,7 +3646,7 @@ h1{{font-size:34px;margin:0 0 6px}}p{{font-size:18px;margin:4px 0;color:#444}}
             ("🛒   Einkaufsliste & Aufgaben", "lists_dialog"), ("🧠   Kamera-Erkennung", "vision_dialog"), ("📞   Anrufliste", "calls_dialog"), ("🧩   Erweiterungen", "plugins_dialog"), ("📱   Aufs Handy", "phone_dialog"), ("🗣   Siri-Kurzbefehle", "siri_dialog"),
             ("🎙   Alexa & Google", "voice_dialog"), ("✉   Push-Nachrichten", "push_dialog"), None,
             ("💽   Speicher & NAS", "nas_open"), ("💾   Sicherung", "backup_dialog"), ("⬆   Updates", "update_dialog"), ("⇄   Heimserver (Pi/Mini-PC)", "pi_dialog"),
-            ("🎨   Aussehen", "look_dialog"), ("✨   Einrichtung", "wizard"), ("📰   Was ist neu?", "whats_new"), None, ("🐞   Problem melden", "bug_dialog"), ("🔍   Was geht ins Internet?", "transparency_dialog"),
+            ("🎨   Aussehen", "look_dialog"), ("👻   Kerni", "kerni_dialog"), ("✨   Einrichtung", "wizard"), ("📰   Was ist neu?", "whats_new"), None, ("🐞   Problem melden", "bug_dialog"), ("🔍   Was geht ins Internet?", "transparency_dialog"),
             ("📜   Lizenz & Rechtliches", "legal_dialog")] + ([("❤   Hauskern unterstützen", "donate")]
                                                             if not edition.is_family() and edition.DONATE_URL else []) + ([
             ("📨   Meldungen empfangen (für Pascal)", "bug_receive_dialog")] if edition.is_family() else [])
@@ -4198,6 +4244,65 @@ h1{{font-size:34px;margin:0 0 6px}}p{{font-size:18px;margin:4px 0;color:#444}}
         if not self.stop.is_set():
             self.after(20000, self._lists_sync_tick)
         self._lists_sync_now()
+        self._data_sync_now()
+
+    # --- Abgleich der übrigen Einstellungen (abgleich.py): Kalender, Personen, Filament, Räume, Urlaubsmodus … ---
+    _data_sync_busy = False
+
+    def data_sync_server(self, incoming):
+        """Heimserver (Webserver-Thread): Stand vom PC einmischen, eigenen Stand zurückgeben."""
+        import abgleich as AB
+
+        def run():
+            taken, reply = AB.merge_into(self.cfg, incoming, self._ab)
+            if taken:
+                save_cfg(self.cfg)
+                log.info("Abgleich: vom PC übernommen: %s", ", ".join(taken))
+                self._data_taken(taken)
+            return {"ok": True, "data": reply, "taken": taken}
+        return self.main_call(run)
+
+    def _data_taken(self, keys):
+        """Nach dem Übernehmen: Anzeige auffrischen (Haupt-Thread)."""
+        try:
+            if "vacation" in keys:
+                self._vac_t = 0
+            if self.dash:
+                self.dash._dirty = True
+                self.dash.commit()
+        except Exception:  # noqa: BLE001
+            log.exception("Abgleich: Anzeige auffrischen")
+
+    def _data_sync_now(self):
+        """PC: übrige Einstellungen mit dem Heimserver abgleichen (nur wenn „Der Heimserver übernimmt“ an ist)."""
+        if HEADLESS or not self.cfg.get("satellite") or not self.cfg.get("pi_host") or self._data_sync_busy:
+            return
+        import abgleich as AB
+        snap, token = AB.snapshot(self.cfg), self.update_token()
+        self._data_sync_busy = True
+
+        def work():
+            try:
+                r = self._pi_request("/api/data/sync", json.dumps({"data": snap}).encode(),
+                                     {"X-Hauskern-Token": token}, timeout=8)
+                if r.get("ok") and isinstance(r.get("data"), dict):
+                    self.results.put(("data_sync", r["data"]))
+            except Exception as e:  # noqa: BLE001 – Heimserver aus/älter: später nochmal
+                log.info("Abgleich mit dem Heimserver: %s", e)
+            finally:
+                self._data_sync_busy = False
+        threading.Thread(target=work, daemon=True, name="Daten-Abgleich").start()
+
+    def _on_data_sync(self, theirs):
+        import abgleich as AB
+        take = AB.newer_than(self.cfg, theirs)
+        if not take:
+            return
+        taken, _ = AB.merge_into(self.cfg, take, self._ab)
+        if taken:
+            save_cfg(self.cfg)
+            log.info("Abgleich: vom Heimserver übernommen: %s", ", ".join(taken))
+            self._data_taken(taken)
 
     def _lists_sync_now(self):
         """PC: Listen mit dem Heimserver abgleichen (nur wenn „Der Heimserver übernimmt“ an ist)."""
@@ -8272,6 +8377,10 @@ h1{{font-size:34px;margin:0 0 6px}}p{{font-size:18px;margin:4px 0;color:#444}}
         self.start_printers()
 
     def save(self):
+        try:
+            self._ab.stamp(self.cfg)  # geänderte Bereiche bekommen einen Zeitstempel (abgleich.py)
+        except Exception:  # noqa: BLE001 – Speichern geht vor
+            log.exception("Abgleich-Zeitstempel")
         save_cfg(self.cfg)
 
     # ---------------- Sortierung ----------------
