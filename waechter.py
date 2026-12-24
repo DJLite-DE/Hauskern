@@ -53,6 +53,18 @@ def systemd_active(unit):
     return st == "active", {"active": "läuft", "inactive": "gestoppt", "failed": "abgestürzt"}.get(st, st)
 
 
+def helfer_veraltet(hier=os.path.dirname(os.path.abspath(__file__)), dort="/usr/local/lib/hauskern"):
+    """Updates ersetzen die Skripte mit Admin-Rechten absichtlich nicht – aber Hauskern merkt, wenn sie alt sind."""
+    for n in ("nas_helfer.py", "ssd-check.sh"):
+        try:
+            with open(os.path.join(hier, n), "rb") as a, open(os.path.join(dort, n), "rb") as b:
+                if a.read() != b.read():
+                    return True
+        except OSError:
+            continue  # gar nicht installiert (z. B. am PC)
+    return False
+
+
 def platz(path):
     try:
         u = shutil.disk_usage(path)
@@ -119,6 +131,9 @@ def pruefen(app, cfg):
         if ok is None:
             continue
         res.append({"id": d["id"], "name": d["name"], "icon": d["icon"], "ok": ok, "info": info})
+    if helfer_veraltet():
+        res.append({"id": "helfer", "name": "Server-Helfer", "icon": "🧰", "ok": False,
+                    "info": "veraltet – einmal am Heimserver ausführen: bash /opt/hauskern/helfer-aktualisieren.sh"})
     for name, p in laufwerke(app):
         u = platz(p)
         if not u:

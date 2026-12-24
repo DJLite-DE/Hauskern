@@ -68,8 +68,8 @@ class MirrorError(Exception):
     pass
 
 
-def _walk_files(root, skip=(TRASH_DIR,)):
-    for cur, dirs, files in os.walk(root):
+def _walk_files(root, skip=(TRASH_DIR,), onerror=None):
+    for cur, dirs, files in os.walk(root, onerror=onerror):
         rel = os.path.relpath(cur, root)
         dirs[:] = [d for d in dirs if not (rel == "." and d in skip) and not d.startswith(".Trash")]
         for f in files:
@@ -85,7 +85,13 @@ def mirror_folder(src, dst, trash_root, stamp, progress=None, stop=None, min_fre
     if not os.path.isdir(src):
         raise MirrorError(f"Quelle fehlt: {src}")
     os.makedirs(dst, exist_ok=True)
-    src_files = set(_walk_files(src))
+    unlesbar = []   # Ordner, die sich gerade nicht lesen lassen – ihr Inhalt ist NICHT gelöscht
+
+    def merken(e):
+        if not isinstance(e, FileNotFoundError):  # gerade eben gelöscht ist in Ordnung
+            unlesbar.append(f"{os.path.relpath(e.filename or src, src)}: {e.strerror or e}")
+    src_files = set(_walk_files(src, onerror=merken))
+    st["errors"] += unlesbar
     dst_files = set(_walk_files(dst))
     if not src_files and len(dst_files) > 20:
         raise MirrorError("Die Quelle ist plötzlich leer, die Sicherung aber nicht – vorsichtshalber nichts geändert. "
@@ -101,7 +107,7 @@ def mirror_folder(src, dst, trash_root, stamp, progress=None, stop=None, min_fre
         os.replace(p, t)
         st["trashed"] += 1
 
-    for rel in sorted(dst_files - src_files):
+    for rel in sorted(dst_files - src_files) if not unlesbar else ():  # bei Lesefehlern nichts wegräumen
         if stop and stop.is_set():
             return st
         try:
@@ -114,16 +120,19 @@ def mirror_folder(src, dst, trash_root, stamp, progress=None, stop=None, min_fre
         sp, dp = os.path.join(src, rel), os.path.join(dst, rel)
         try:
             s = os.stat(sp)
+        except FileNotFoundError:
+            continue  # inzwischen gelöscht (z. B. Zwischendatei) – kein Fehler
         except OSError as e:
             st["errors"].append(f"{rel}: {e}")
             continue
         st["files"] += 1
         st["bytes"] += s.st_size
+        alt = False
         try:
             d = os.stat(dp)
             if d.st_size == s.st_size and abs(d.st_mtime - s.st_mtime) < 2.1:  # FAT/exFAT: 2 s Raster
                 continue
-            to_trash(rel)
+            alt = True
         except FileNotFoundError:
             pass
         except OSError as e:
@@ -136,13 +145,16 @@ def mirror_folder(src, dst, trash_root, stamp, progress=None, stop=None, min_fre
             tmp = dp + ".hk-teil"
             shutil.copyfile(sp, tmp)
             shutil.copystat(sp, tmp)
+            if alt:  # die alte Fassung erst weglegen, wenn die neue vollständig da ist
+                to_trash(rel)
             os.replace(tmp, dp)
             st["copied"] += 1
             st["copied_bytes"] += s.st_size
         except MirrorError:
             raise
         except OSError as e:
-            st["errors"].append(f"{rel}: {e}")
+            if os.path.exists(sp):
+                st["errors"].append(f"{rel}: {e}")
             try:
                 os.remove(dp + ".hk-teil")
             except OSError:
@@ -665,7 +677,9 @@ class Nas:
         trash = os.path.join(broot, TRASH_DIR)
         res = {"ts": int(time.time()), "ok": True, "msg": "", "files": 0, "bytes": 0, "copied": 0, "copied_bytes": 0,
                "trashed": 0, "errors": 0, "folders": {}}
+        beispiele = []
         try:
+            clean_trash(trash, c["mirror"].get("trash_days", 30))  # zuerst – sonst bliebe eine volle Platte voll
             for f in self.mirror_plan():
                 if self._stop.is_set():
                     res.update(ok=False, msg="Angehalten")
@@ -678,15 +692,15 @@ class Nas:
                 def prog(rel, st, _f=f):
                     ms.update(file=rel, done=res["files"] + st["files"])
                 if skip_nas:  # „Bestehende Daten“ = Plattenwurzel ohne den NAS-Ordner
-                    st = self._mirror_root(src, dst, trash, stamp, prog)
+                    st = self._mirror_root(src, dst, trash, stamp, prog, force)
                 else:
                     st = mirror_folder(src, dst, trash, stamp, prog, self._stop, force=force)
                 for k in ("files", "bytes", "copied", "copied_bytes", "trashed"):
                     res[k] += st[k]
                 res["errors"] += len(st["errors"])
+                beispiele += st["errors"][:3]
                 res["folders"][f["id"]] = {"bytes": st["bytes"], "files": st["files"]}
                 f["size"], f["count"], f["size_t"] = st["bytes"], st["files"], int(time.time())
-            clean_trash(trash, c["mirror"].get("trash_days", 30))
         except MirrorError as e:
             res.update(ok=False, msg=str(e))
         except Exception as e:  # noqa: BLE001
@@ -695,8 +709,15 @@ class Nas:
             res.update(ok=False, msg=f"{type(e).__name__}: {e}")
         finally:
             ms.update(running=False, file="")
-        if res["ok"] and res["errors"]:
-            res["msg"] = f"{res['errors']} Dateien ließen sich nicht kopieren"
+        teilweise = res["ok"] and bool(res["errors"])
+        if teilweise:
+            n = res["errors"]
+            res.update(ok=False, msg=f"{n} Datei{'en' if n != 1 else ''} oder Ordner ließen sich nicht sichern "
+                                     f"(z. B. {beispiele[0][:120]}) – {res['copied']} neue oder geänderte sind gesichert.")
+        # Dieselben paar Dateien nicht jede Nacht melden – nur bei Änderung und sonst einmal pro Woche
+        vor = c["mirror"].get("gemeldet") or {}
+        stumm = teilweise and vor.get("n") == res["errors"] and res["ts"] - (vor.get("ts") or 0) < 7 * 86400 - 3600
+        c["mirror"]["gemeldet"] = None if res["ok"] else vor if stumm else {"n": res["errors"], "ts": res["ts"]}
         c["mirror"]["last"] = res
         self.app.save()
         import disks as D
@@ -705,9 +726,11 @@ class Nas:
                                              f"{res['trashed']} in den Papierkorb")
         else:
             self.app.log("NAS", "Sicherung", "⚠ " + res["msg"])
-            self.app.notify("health", "💽 NAS-Sicherung hat nicht geklappt", res["msg"], warn=True)
+            if not stumm:
+                self.app.notify("health", "💽 NAS-Sicherung nicht vollständig" if teilweise else
+                                "💽 NAS-Sicherung hat nicht geklappt", res["msg"], warn=True)
 
-    def _mirror_root(self, src, dst, trash, stamp, prog):
+    def _mirror_root(self, src, dst, trash, stamp, prog, force=False):
         """Plattenwurzel spiegeln, aber ohne NAS-Ordner (der wird bereichsweise gesichert)."""
         st = {"files": 0, "bytes": 0, "copied": 0, "copied_bytes": 0, "trashed": 0, "errors": []}
         for name in sorted(os.listdir(src)):
@@ -716,14 +739,15 @@ class Nas:
                 continue
             p = os.path.join(src, name)
             if os.path.isdir(p):
-                s = mirror_folder(p, os.path.join(dst, name), trash, stamp, prog, self._stop)
+                s = mirror_folder(p, os.path.join(dst, name), trash, stamp, prog, self._stop, force=force)
             else:
                 try:
                     os.makedirs(dst, exist_ok=True)
                     s0 = os.stat(p)
                     dp = os.path.join(dst, name)
                     s = {"files": 1, "bytes": s0.st_size, "copied": 0, "copied_bytes": 0, "trashed": 0, "errors": []}
-                    if not (os.path.exists(dp) and os.path.getsize(dp) == s0.st_size):
+                    if not (os.path.exists(dp) and os.path.getsize(dp) == s0.st_size
+                            and abs(os.path.getmtime(dp) - s0.st_mtime) < 2.1):
                         shutil.copy2(p, dp)
                         s.update(copied=1, copied_bytes=s0.st_size)
                 except OSError as e:

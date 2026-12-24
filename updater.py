@@ -26,6 +26,7 @@ import time
 import zipfile
 
 import signing
+import startschutz
 
 PROGRAM_EXT = (".py", ".pyw", ".md", ".sh", ".svg", ".png", ".ico", ".txt", ".json", ".cmd", ".ps1")
 SKIP_DIRS = {"__pycache__", "ffmpeg", ".git"}
@@ -275,6 +276,7 @@ def apply(data, app_dir, backup_dir, current, allow_older=False, require_sig=Tru
             if not os.access(app_dir, os.W_OK):
                 raise UpdateError(f"Keine Schreibrechte im Programmordner {app_dir}")
             saved = backup(app_dir, backup_dir, current)
+            startschutz.vormerken(backup_dir, version, current, saved)  # startet die neue Version nicht, geht es zurück
             for root, _, files in os.walk(tmp):
                 for f in files:
                     src = os.path.join(root, f)

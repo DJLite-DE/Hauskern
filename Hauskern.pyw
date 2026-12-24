@@ -4,14 +4,32 @@
 Hauskern – Netzwerk-Überblick für FRITZ!Box & FRITZ!DECT
 Start: Doppelklick auf diese Datei (oder Start.bat). Benötigt nur Python 3.9+.
 """
+import os
+import sys
+
+if __name__ == "__main__" and not {"--demo", "--probe", "--2fa-zuruecksetzen"} & set(sys.argv):
+    # vor allem anderen: startet ein frisches Update mehrmals nicht, kommt die vorige Version zurück
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    try:
+        import startschutz as _schutz
+        _zurueck = _schutz.start(os.path.dirname(os.path.abspath(__file__)))
+    except Exception as _e:  # noqa: BLE001 – der Schutz selbst darf den Start nie verhindern
+        print(f"Startschutz: {_e}", file=sys.stderr)
+        _zurueck = False
+    if _zurueck:
+        _neu = [sys.executable, os.path.abspath(__file__)] + sys.argv[1:]
+        if os.name == "nt":  # execv kommt unter Windows mit Leerzeichen im Pfad nicht zurecht
+            import subprocess
+            subprocess.Popen(_neu)
+            sys.exit(0)
+        os.execv(sys.executable, _neu)
+
 import base64
 import collections
 import ctypes
 import json
-import os
 import queue
 import re
-import sys
 import copy
 import threading
 import time
@@ -69,7 +87,7 @@ def _media_keys():
     return KEYS
 
 APP = "Hauskern"
-VERSION = "8.24.0"
+VERSION = "8.26.0"
 OLD_APPS = ("Heimora", "Heimzentrale", "FritzMonitor")  # frühere Namen – Einstellungen werden übernommen
 HERE = os.path.dirname(os.path.abspath(__file__))
 
@@ -269,13 +287,54 @@ class SideNav(tk.Canvas):
         self._row(yb, h, "__more", "⋯", "Mehr")
         self._row(yb + h + 3, h, "__settings", "⚙", "Einstellungen")
 
-def load_cfg():
-    cfg = dict(DEFAULT_CFG)
+CFG_GUT = ".gut"            # letzte heile Fassung der Einstellungen (config.json.gut)
+CFG_MELDUNG = []            # Hinweis nach dem Start, falls die Einstellungen gerettet werden mussten
+
+
+def _cfg_read(path):
+    with open(path, encoding="utf-8") as f:
+        d = json.load(f)
+    if not isinstance(d, dict) or not d:
+        raise ValueError("leer oder kein Einstellungsformat")
+    return d
+
+
+def _cfg_kopie(path):
+    """Die heile Fassung danebenlegen (gleiche Rechte: nur für den eigenen Benutzer lesbar)."""
+    import shutil
     try:
-        with open(_cfg_path(), encoding="utf-8") as f:
-            cfg.update(json.load(f))
-    except (OSError, ValueError):
-        pass
+        shutil.copy2(path, path + CFG_GUT + ".tmp")
+        os.replace(path + CFG_GUT + ".tmp", path + CFG_GUT)
+    except OSError as e:
+        log.warning("Kopie der Einstellungen: %s", e)
+
+
+def load_cfg():
+    """Einstellungen laden. Eine beschädigte Datei führt nicht zu einem leeren Hauskern: Dann gilt die letzte heile
+    Fassung, und die kaputte bleibt als config.json.defekt-… liegen."""
+    import shutil
+    cfg = dict(DEFAULT_CFG)
+    path = _cfg_path()
+    try:
+        cfg.update(_cfg_read(path))
+        _cfg_kopie(path)
+    except FileNotFoundError:
+        pass  # erster Start
+    except (OSError, ValueError) as e:
+        log.error("Einstellungen beschädigt: %s", e)
+        defekt = f"{path}.defekt-{time.strftime('%Y-%m-%d_%H%M%S')}"
+        try:
+            shutil.copy2(path, defekt)
+        except OSError:
+            log.exception("Beschädigte Einstellungen beiseitelegen")
+        try:
+            cfg.update(_cfg_read(path + CFG_GUT))
+            save_cfg(cfg)
+            CFG_MELDUNG.append("Die Einstellungsdatei war beschädigt. Hauskern hat die letzte heile Fassung geladen – "
+                               "die allerletzten Änderungen können fehlen.")
+        except (OSError, ValueError):
+            CFG_MELDUNG.append("Die Einstellungsdatei war beschädigt und es gab keine heile Fassung. Bitte unter "
+                               "„Sicherung“ die letzte Sicherung einspielen.")
     try:
         import users
         if users.migrate(cfg):  # alte Einzel-PIN → erster Handy-Nutzer
@@ -303,6 +362,8 @@ def save_cfg(cfg):
         tmp = f"{path}.{os.getpid()}.tmp"
         with open(tmp, "w", encoding="utf-8") as f:
             f.write(data)
+            f.flush()
+            os.fsync(f.fileno())  # erst wirklich auf der Platte, dann umbenennen
         if os.name != "nt":
             os.chmod(tmp, 0o600)  # nur für den eigenen Benutzer lesbar
         for i in range(5):
@@ -313,6 +374,12 @@ def save_cfg(cfg):
                 if i == 4:
                     raise
                 time.sleep(0.1)
+        try:  # heile Fassung höchstens stündlich auffrischen
+            alt = time.time() - os.path.getmtime(path + CFG_GUT) if os.path.exists(path + CFG_GUT) else 9e9
+        except OSError:
+            alt = 9e9
+        if alt > 3600:
+            _cfg_kopie(path)
 
 
 class _BLOB(ctypes.Structure):
@@ -813,6 +880,7 @@ class App(tk.Tk):
             self.after(30000, self._usv_tick)
             self.after(120000, self._kopie_tick)
         self.after(70000, self._alltag_tick)
+        self.after(15000, self._kerni_start)
         self.after(50000, self._paperless_tick)
         if not edition.is_family() and not PROBE and "--demo" not in sys.argv:
             self.after(90000, self._gh_tick)
@@ -1818,22 +1886,46 @@ h1{{font-size:34px;margin:0 0 6px}}p{{font-size:18px;margin:4px 0;color:#444}}
             self._kerni_pc = kerni_pc.KerniPC(self)
         return self._kerni_pc
 
+    def _kerni_start(self):
+        """Zufalls-Auftritte von Kerni am PC planen (nur wenn eingeschaltet; Fehler stören nie)."""
+        try:
+            if self.cfg.get("kerni_pc") and not HEADLESS:
+                self.kerni_pc().start()
+        except Exception:
+            log.debug("Kerni-Start fehlgeschlagen", exc_info=True)
+
     def kerni_dialog(self):
-        """⋯ Mehr → 👻 Kerni: der kleine Hausgeist am PC (meldet sich nur bei Hinweisen in der Bildschirmecke)."""
+        """⋯ Mehr → 👻 Kerni: der kleine Hausgeist am PC (meldet sich bei Hinweisen und spinnt zwischendurch herum)."""
+        import kerni_pc
         an = bool(self.cfg.get("kerni_pc"))
+        fr = self.kerni_pc().freq()
         if an:
             if messagebox.askyesno(APP, "Kerni ist an – er meldet sich kurz in der Bildschirmecke, wenn etwas passiert "
-                                        "(Druck fertig, Müll, Tagesgeschichte …).\n\nAusschalten?", parent=self):
+                                        "(Druck fertig, Müll, Tagesgeschichte …) und spinnt zwischendurch ein bisschen herum, "
+                                        "solange Hauskern offen ist.\n\nAuftritte zwischendurch: " + kerni_pc.FREQ_NAMEN[fr] +
+                                        "\n\nKerni ausschalten?", parent=self):
                 self.cfg["kerni_pc"] = False
                 self.save()
-                self.kerni_pc().hide()
+                self.kerni_pc().stop()
+                return
+            nxt = (fr + 1) % 4
+            if messagebox.askyesno(APP, "Auftritte zwischendurch ändern?\n\nJetzt: " + kerni_pc.FREQ_NAMEN[fr] +
+                                        "\nNeu: " + kerni_pc.FREQ_NAMEN[nxt] +
+                                        "\n\n(Reihenfolge: nur bei Meldungen → selten → normal → oft)", parent=self):
+                self.cfg["kerni_pc_freq"] = nxt
+                self.save()
+                self.kerni_pc().start()
+                if nxt:
+                    self.kerni_pc().auftritt()
             return
-        if messagebox.askyesno(APP, "👻 Kerni ist der kleine Hausgeist von Hauskern.\n\nAm PC taucht er nur kurz in der "
-                                    "Bildschirmecke auf, wenn eine Meldung kommt (Druck fertig, Müll, Tagesgeschichte).\n"
+        if messagebox.askyesno(APP, "👻 Kerni ist der kleine Hausgeist von Hauskern.\n\nAm PC taucht er in der Bildschirmecke auf, "
+                                    "wenn eine Meldung kommt (Druck fertig, Müll, Tagesgeschichte) und spinnt zwischendurch ein "
+                                    "bisschen herum, solange Hauskern offen ist (anfangs selten, später einstellbar).\n"
                                     "Am Tablet (Wand) und am Handy schaltest du ihn dort selbst ein.\n\nEinschalten?", parent=self):
             self.cfg["kerni_pc"] = True
             self.save()
-            self.kerni_pc().show("Hallo, ich bin Kerni! 👻 Ich melde mich, wenn was los ist.", "freut")
+            self.kerni_pc().show("Hallo, ich bin Kerni! 👻 Ich melde mich, wenn was los ist.", "winkt")
+            self.kerni_pc().start()
 
     # ---------------- Navigation ----------------
     PAGE_TITLES = {k: label for k, _, label in NAV if k}
@@ -2512,6 +2604,13 @@ h1{{font-size:34px;margin:0 0 6px}}p{{font-size:18px;margin:4px 0;color:#444}}
         if not updater.verify(self.cfg.get("update_token", ""), data, sig):
             log.warning("Update mit ungültiger Signatur abgelehnt")
             return False, "Signatur ungültig – bitte am PC einmal „Einstellungen an den Heimserver senden“"
+        import startschutz
+        try:
+            v = updater.read_version(data)
+        except updater.UpdateError as e:
+            return False, str(e)
+        if startschutz.gesperrt(self.backup_dir, v):
+            return False, f"Version {v} ist hier schon einmal nicht gestartet und bleibt gesperrt – bitte eine neuere nehmen"
         try:   # durch den gemeinsamen Schlüssel von PC und Heimserver abgesichert (s. o.)
             ver, saved, n = updater.apply(data, HERE, self.backup_dir, VERSION, require_sig=False)
         except updater.UpdateError as e:
@@ -3821,6 +3920,14 @@ h1{{font-size:34px;margin:0 0 6px}}p{{font-size:18px;margin:4px 0;color:#444}}
             users.add_session(self.cfg, h, user)  # ersetzt die Liste in einem Schritt
         self.results.put(("web_session", user))
 
+    def end_session(self, h):
+        """Webserver-Thread: am Handy abgemeldet → Sitzung auch hier beenden."""
+        import users
+        with self._sess_lock:
+            weg = users.remove_session(self.cfg, h)
+        if weg:
+            self.main_call(self.save)
+
     def _on_web_session(self, user):
         self.save()
         self.log("App", user.get("name", APP), "Handy angemeldet")
@@ -4273,6 +4380,14 @@ h1{{font-size:34px;margin:0 0 6px}}p{{font-size:18px;margin:4px 0;color:#444}}
         except Exception:  # noqa: BLE001
             log.exception("Abgleich: Anzeige auffrischen")
 
+    def _abgleich_fehler(self, was, e):
+        """Heimserver aus ist normal – lehnt er die Daten aber ab, gehört das sichtbar ins Protokoll."""
+        code = getattr(e, "code", None)
+        if code and self._log_throttle.ok(f"{was}{code}"):
+            log.warning("%s: Der Heimserver hat die Daten abgelehnt (HTTP %s)", was, code)
+        elif not code:
+            log.info("%s mit dem Heimserver: %s", was, e)
+
     def _data_sync_now(self):
         """PC: übrige Einstellungen mit dem Heimserver abgleichen (nur wenn „Der Heimserver übernimmt“ an ist)."""
         if HEADLESS or not self.cfg.get("satellite") or not self.cfg.get("pi_host") or self._data_sync_busy:
@@ -4288,7 +4403,7 @@ h1{{font-size:34px;margin:0 0 6px}}p{{font-size:18px;margin:4px 0;color:#444}}
                 if r.get("ok") and isinstance(r.get("data"), dict):
                     self.results.put(("data_sync", r["data"]))
             except Exception as e:  # noqa: BLE001 – Heimserver aus/älter: später nochmal
-                log.info("Abgleich mit dem Heimserver: %s", e)
+                self._abgleich_fehler("Abgleich", e)
             finally:
                 self._data_sync_busy = False
         threading.Thread(target=work, daemon=True, name="Daten-Abgleich").start()
@@ -4319,7 +4434,7 @@ h1{{font-size:34px;margin:0 0 6px}}p{{font-size:18px;margin:4px 0;color:#444}}
                 if r.get("ok") and isinstance(r.get("lists"), dict):
                     self.results.put(("lists_sync", r["lists"]))
             except Exception as e:  # noqa: BLE001 – Heimserver aus/älter: später nochmal
-                log.info("Listen-Abgleich mit dem Heimserver: %s", e)
+                self._abgleich_fehler("Listen-Abgleich", e)
             finally:
                 self._lists_sync_busy = False
         threading.Thread(target=work, daemon=True, name="Listen-Abgleich").start()
@@ -6850,12 +6965,21 @@ h1{{font-size:34px;margin:0 0 6px}}p{{font-size:18px;margin:4px 0;color:#444}}
             log.exception("Automation-Prüfung")
             self._on_error(f"Automation: {e}")
 
+    def _automation_fehler(self, wo, e):
+        """Sichtbar machen statt verschlucken – läuft alle paar Sekunden, darum gebremst (höchstens alle 10 Minuten)."""
+        text = f"{wo}: {type(e).__name__}: {e}"
+        if not self._log_throttle.ok(text):
+            return
+        log.error(text, exc_info=e)
+        self.log("Automation", wo, f"⚠ Fehler: {e}")
+        self.l_status.configure(text="⚠ " + text, foreground=BAD)
+
     def _engine_tick(self):
         try:
             if not self.cfg.get("satellite"):
                 self.engine.tick()
-        except Exception:
-            pass
+        except Exception as e:  # noqa: BLE001
+            self._automation_fehler("Automationen (Zeitpläne)", e)
         if not self.stop.is_set():
             self.after(20000, self._engine_tick)
 
@@ -7415,8 +7539,8 @@ h1{{font-size:34px;margin:0 0 6px}}p{{font-size:18px;margin:4px 0;color:#444}}
         if self.cal_events and not self.cfg.get("satellite"):
             try:
                 self.engine.calendar_check(self.cal_events)
-            except Exception:
-                pass
+            except Exception as e:  # noqa: BLE001
+                self._automation_fehler("Automationen (Kalender)", e)
             if int(time.time()) % 300 < 30:
                 self._agenda_tile()  # „Heute/Morgen“ aktuell halten
 
@@ -8565,8 +8689,22 @@ h1{{font-size:34px;margin:0 0 6px}}p{{font-size:18px;margin:4px 0;color:#444}}
             self.hist.clear()
             self.jobs.put(("connect",))
 
+    def _start_geschafft(self):
+        """Eine Minute gelaufen → ein frisches Update ist bestanden. Dazu Hinweise vom Start nachholen."""
+        import startschutz
+        startschutz.bestanden(self.backup_dir)
+        m = startschutz.meldung(self.backup_dir)
+        if m:
+            CFG_MELDUNG.append(f"Version {m.get('kaputt')} ist nicht gestartet. Hauskern läuft wieder mit {m.get('jetzt')}.")
+        for text in CFG_MELDUNG:
+            self.log("App", APP, "⚠ " + text)
+            self.notify("health", "🛟 Hauskern hat sich selbst gerettet", text, warn=True)
+        CFG_MELDUNG.clear()
+
     def _quit(self):
         self.stop.set()  # zuerst: ab jetzt nichts mehr anzeigen
+        import startschutz
+        startschutz.bestanden(self.backup_dir)  # ordentlich beendet zählt nicht als Fehlstart
         self.probe_stop()
         for w in self.watchers.values():
             w.stop()
@@ -8656,6 +8794,8 @@ def main():
     if not HEADLESS and not PROBE:  # vor allem anderen: ein zweiter Start darf nichts anfassen
         instanz = einzeln.Einzeln(_data_dir())
         if not instanz.sperren(warten=30 if "--after-update" in sys.argv else 0):
+            import startschutz
+            startschutz.zaehlt_nicht(os.path.join(_data_dir(), "updates"))
             if "--tray" not in sys.argv and not instanz.melden():
                 wurzel = tk.Tk()
                 wurzel.withdraw()
@@ -8676,7 +8816,9 @@ def main():
             ctypes.windll.shcore.SetProcessDpiAwareness(1)  # scharfe Schrift bei Skalierung
         except Exception:
             pass
-    App(instanz).mainloop()
+    app = App(instanz)
+    app.after(60_000, app._start_geschafft)
+    app.mainloop()
 
 
 if __name__ == "__main__":

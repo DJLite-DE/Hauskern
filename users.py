@@ -149,6 +149,13 @@ def add_session(cfg, h, user, keep=60):
     cfg["web_sessions"] = lst[-keep:]
 
 
+def remove_session(cfg, h):
+    """Abmelden: diese eine Sitzung beenden. → True, wenn es sie gab"""
+    old = cfg.get("web_sessions") or []
+    cfg["web_sessions"] = [s for s in old if not (isinstance(s, dict) and s.get("h") == h)]
+    return len(cfg["web_sessions"]) != len(old)
+
+
 def count_sessions(cfg, user):
     return sum(1 for s in cfg.get("web_sessions") or []
                if isinstance(s, dict) and s.get("u") == user["id"] and s.get("rev") == user.get("rev"))

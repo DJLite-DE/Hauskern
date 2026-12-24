@@ -23,6 +23,7 @@ import json
 import os
 import pwd
 import re
+import stat
 import subprocess
 import sys
 import time
@@ -62,6 +63,46 @@ def save(p, data):
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(data, f, indent=1)
     os.replace(tmp, p)
+
+
+def job_read(p):
+    """Auftrag lesen. Der Ordner gehört dem Hauskern-Benutzer – Verknüpfungen werden darum nie verfolgt."""
+    fd = os.open(p, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as f:
+        info = os.fstat(f.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_size > 1_000_000:
+            raise ValueError("kein gültiger Auftrag")
+        job = json.loads(f.read().decode("utf-8"))
+    if not isinstance(job, dict):
+        raise ValueError("kein gültiger Auftrag")
+    return job
+
+
+def result_write(out, res, uid=None, gid=None):
+    """Ergebnis ablegen: immer in eine frisch angelegte Datei, nie durch eine untergeschobene Verknüpfung."""
+    tmp = out + ".tmp"
+    try:
+        os.unlink(tmp)
+    except FileNotFoundError:
+        pass
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        json.dump(res, f)
+        if uid is not None:
+            os.fchown(f.fileno(), uid, gid)
+    os.replace(tmp, out)
+
+
+def own_dir(p, uid, gid):
+    """Ordner dem Hauskern-Benutzer geben – nur einen echten Ordner, keine Verknüpfung."""
+    try:
+        fd = os.open(p, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except OSError:
+        raise Fail(f"{p} ist kein normaler Ordner")
+    try:
+        os.fchown(fd, uid, gid)
+    finally:
+        os.close(fd)
 
 
 def owner():
@@ -181,9 +222,9 @@ def op_mount(job):
         p = os.path.join(target, sub)
         if typ in ("ext4", "xfs", "btrfs"):
             os.makedirs(p, exist_ok=True)
-            os.chown(p, uid, gid)
+            own_dir(p, uid, gid)
     if typ in ("ext4", "xfs", "btrfs") and set(os.listdir(target)) <= {"lost+found", "NAS", "Hauskern-Sicherung"}:
-        os.chown(target, uid, gid)  # frisch eingerichtete Platte → gehört Hauskern
+        own_dir(target, uid, gid)  # frisch eingerichtete Platte → gehört Hauskern
     st = load(STATE, {"mounts": {}})
     st["mounts"][u] = {"target": target, "role": job.get("role", ""), "disk": n["_disk"],
                        "spindown": int(job.get("spindown", 20))}
@@ -254,12 +295,23 @@ def hide_homes(main):
     return main[:m.end()] + "   # von Hauskern: leere Benutzerordner nicht anzeigen\n   available = no\n" + body + main[end:]
 
 
+def text_write(p, text):
+    with open(p + ".tmp", "w", encoding="utf-8") as f:
+        f.write(text)
+    os.replace(p + ".tmp", p)
+
+
 def op_samba(job):
     if not os.path.exists("/usr/sbin/smbd"):
         raise Fail("Samba fehlt – bitte install.sh neu ausführen (oder: sudo apt install samba)")
     name, uid, gid = owner()
     user = re.sub(r"[^a-z0-9_-]", "", (job.get("user") or "nas").lower())[:20] or "nas"
     wg = re.sub(r"[^A-Za-z0-9_-]", "", job.get("workgroup") or "WORKGROUP")[:15] or "WORKGROUP"
+    try:
+        if pwd.getpwnam(user).pw_uid == 0:
+            raise Fail("Dieser Benutzername geht nicht")
+    except KeyError:
+        pass
     blocks = [f"# Von Hauskern geschrieben – Änderungen hier werden überschrieben.\n"]
     for s in job.get("shares") or []:
         if not SHARE_RE.match(s.get("name", "")):
@@ -273,19 +325,25 @@ def op_samba(job):
                       f"   create mask = 0664\n   directory mask = 0775\n   browseable = yes\n"
                       f"   veto files = /._*/.DS_Store/.hauskern-nas/.papierkorb/{hide.strip('/') + '/' if hide else ''}\n"
                       f"   delete veto files = yes\n   fruit:time machine = no\n   vfs objects = catia fruit streams_xattr\n")
-    with open(SMB_OWN + ".tmp", "w", encoding="utf-8") as f:
-        f.write("\n".join(blocks))
-    os.replace(SMB_OWN + ".tmp", SMB_OWN)
+    try:
+        with open(SMB_OWN, encoding="utf-8") as f:
+            alt_own = f.read()
+    except OSError:
+        alt_own = None
     with open(SMB_MAIN, encoding="utf-8") as f:
-        main = f.read()
+        main = alt_main = f.read()
+    text_write(SMB_OWN, "\n".join(blocks))
     if SMB_OWN not in main:
         main = main.rstrip("\n") + f"\n\n{TAG}\ninclude = {SMB_OWN}\n"
     main = re.sub(r"(?m)^(\s*workgroup\s*=).*$", rf"\1 {wg}", main, count=1)
     main = hide_homes(main)
-    with open(SMB_MAIN + ".tmp", "w", encoding="utf-8") as f:
-        f.write(main)
-    os.replace(SMB_MAIN + ".tmp", SMB_MAIN)
-    if run(["testparm", "-s"], check=False).returncode != 0:
+    text_write(SMB_MAIN, main)
+    if run(["testparm", "-s"], check=False).returncode != 0:  # → alles wieder wie vorher
+        text_write(SMB_MAIN, alt_main)
+        if alt_own is None:
+            os.remove(SMB_OWN)
+        else:
+            text_write(SMB_OWN, alt_own)
         raise Fail("Samba-Einstellungen fehlerhaft – nichts geändert")
     try:
         pwd.getpwnam(user)
@@ -353,9 +411,12 @@ def main():
         work = p[:-8] + ".laeuft"
         try:
             os.replace(p, work)
-            with open(work, encoding="utf-8") as f:
-                job = json.load(f)
+            job = job_read(work)
         except (OSError, ValueError):
+            try:
+                os.remove(work)
+            except OSError:
+                pass
             continue
         jid = re.sub(r"[^A-Za-z0-9-]", "", str(job.get("id", "")))[:40] or os.path.basename(p)[:-8]
         try:
@@ -373,14 +434,14 @@ def main():
         except OSError:
             pass
         out = os.path.join(JOBS, jid + ".ergebnis")
-        with open(out + ".tmp", "w", encoding="utf-8") as f:
-            json.dump(res, f)
         try:
             _, uid, gid = owner()
-            os.chown(out + ".tmp", uid, gid)
         except Fail:
-            pass
-        os.replace(out + ".tmp", out)
+            uid = gid = None
+        try:
+            result_write(out, res, uid, gid)
+        except OSError as e:
+            print(f"Ergebnis nicht geschrieben: {e}", file=sys.stderr)
 
 
 if __name__ == "__main__":

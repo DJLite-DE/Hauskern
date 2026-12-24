@@ -2,6 +2,43 @@
 
 # Hauskern – dein Zuhause, lokal, an einem Ort
 
+## Neu in Version 8.26.0: Stabilität – Hauskern passt besser auf deine Daten auf 🛟🔒
+
+**🛟 Sicherungen**
+- **Ehrliche Meldung:** Lassen sich Dateien nicht sichern, gilt die Nachtsicherung nicht mehr als „fertig“. Du bekommst eine Nachricht mit einem Beispiel. Bleiben es dieselben, meldet sich Hauskern nur einmal pro Woche.
+- **Unlesbare Ordner gelten nicht mehr als gelöscht:** Ihre Kopien bleiben auf der Sicherungsplatte.
+- **Volle Sicherungsplatte:** Der abgelaufene Papierkorb wird jetzt vor der Sicherung geleert.
+- Beim Ersetzen einer Datei wird die alte Fassung erst weggelegt, wenn die neue vollständig da ist.
+
+**🔄 Abgleich PC ↔ Heimserver**
+- Lange Listen und viele Spulen kommen jetzt an. Vorher ging ab etwa 70 Einträgen nichts mehr hinüber, ohne Hinweis.
+- Kalender-Passwörter bleiben auf ihrem Gerät und werden nicht mehr überschrieben. **Fehlt am Heimserver ein Passwort** (neuer Kalender oder schon verloren): einmal „Einstellungen an den Heimserver senden“.
+
+**🔒 Sicherheit**
+- Die PIN-Sperre zählt auch gleichzeitige Versuche. „Abmelden“ beendet die Anmeldung auch am Heimserver.
+- **Tailscale:** Hat der Heimserver Tailscale, ist Hauskern auch darüber erreichbar. Für alle anderen bleibt es beim Heimnetz und VPN.
+- Der Server-Helfer folgt keinen untergeschobenen Verknüpfungen mehr und stellt fehlerhafte Freigabe-Einstellungen von selbst zurück.
+
+**🧯 Wenn etwas schiefgeht**
+- Startet eine neue Version dreimal nicht, kommt beim nächsten Start die vorige von selbst zurück (gilt ab dem nächsten Update).
+- Ist die Einstellungsdatei beschädigt, lädt Hauskern die letzte heile Fassung, statt leer zu starten.
+- Fehler in Automationen stehen jetzt im Logbuch.
+- Hauskern meldet sich, wenn der Server-Helfer veraltet ist.
+- ⚠️ **Einmal am Heimserver ausführen:** `bash /opt/hauskern/helfer-aktualisieren.sh`
+
+## Neu in Version 8.25.1: Kerni am PC als echte 3D-Figur 👻
+
+- Kerni erscheint am PC jetzt **frei schwebend ohne Kasten**: nur die Figur und eine Sprechblase.
+- Die Figur ist ein richtiges 3D-Modell (vorgerendert): mit Licht, Schatten und Tiefe. Bei einem Auftritt gleitet er herein, hüpft und **dreht sich einmal komplett um sich selbst**. Im Dezember mit Weihnachtsmütze.
+
+## Neu in Version 8.25.0: Kerni wird lebendig 👻✨
+
+- **Kerni sieht jetzt plastisch aus:** Schattierung und Glanzlichter, leuchtender Kern, Schatten auf dem Boden, Arme, glänzende Augen – und im Dezember trägt er eine Weihnachtsmütze 🎅.
+- **Er spinnt zwischendurch herum, solange Hauskern offen ist:** „Buh!“ quer über den Bildschirm, Pirouette, Looping, Kuckuck vom Rand, Niesen (die Seite wackelt mit), Staubkorn jagen, Gähnen und kurz Einnicken, Winken. Die Auftritte kommen zufällig – anfangs **selten (alle 5–10 Minuten)**, einstellbar auf nie / selten / normal / oft.
+- **Tiefe am Tablet:** Kerni läuft mal nach vorn (größer), mal nach hinten (kleiner), dreht den Kopf in Laufrichtung, quetscht sich beim Hüpfen, blinzelt, und seine Augen folgen deinem Finger.
+- **Einstellungen (Handy ⚙ → 👻 Kerni, Tablet „👻 Kerni“ unten rechts):** „Rumspinnen zwischendurch“ und der Knopf **„Zeig was!“** für einen sofortigen Auftritt. Dreimal schnell auf Kerni tippen löst auch einen Auftritt aus.
+- **PC:** Kerni gleitet von rechts in die Bildschirmecke, hüpft zweimal und sagt etwas (nur wenn Hauskern offen ist). ⋯ Mehr → 👻 Kerni stellt die Häufigkeit ein.
+
 ## Neu in Version 8.24.0: Kerni, gleiche Daten überall, Wetter-Detailseite, Kameras flüssiger 👻🔄🌦️📹
 
 **👻 Kerni – der Hausgeist als kleiner Begleiter** (Standard: aus, pro Gerät ein Schalter)

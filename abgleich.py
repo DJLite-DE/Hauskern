@@ -17,6 +17,26 @@ KEYS = ("calendars", "persons", "spools", "filaments", "filament_low", "ams_low_
         "rooms", "tile_room", "tile_names", "hidden_tiles", "devices", "wol", "vacation", "weather")
 
 
+SECRETS = ("pw", "pw_plain")   # Kalender-Passwörter: bleiben auf dem Gerät (am PC sind sie ans Windows-Konto gebunden)
+
+
+def _ohne_pw(key, v):
+    if key == "calendars" and isinstance(v, list):
+        return [{k: x for k, x in c.items() if k not in SECRETS} if isinstance(c, dict) else c for c in v]
+    return v
+
+
+def _eigene_pw(key, neu, alt):
+    """Fremden Kalender-Stand übernehmen, die hier gespeicherten Passwörter aber behalten."""
+    neu = _ohne_pw(key, neu)
+    if key == "calendars" and isinstance(neu, list):
+        hier = {c.get("id"): c for c in alt or [] if isinstance(c, dict)}
+        for c in neu:
+            if isinstance(c, dict):
+                c.update({k: v for k, v in hier.get(c.get("id"), {}).items() if k in SECRETS})
+    return neu
+
+
 def _clean(v):
     """Laufzeitwerte (Schlüssel mit „_“ vorn) zählen nicht als Änderung."""
     if isinstance(v, dict):
@@ -59,7 +79,7 @@ class Cache:
 
 def snapshot(cfg):
     mod = cfg.get("_mod") or {}
-    return {k: {"v": copy.deepcopy(cfg.get(k)), "mod": float(mod.get(k) or 0)} for k in KEYS if k in cfg or mod.get(k)}
+    return {k: {"v": copy.deepcopy(_ohne_pw(k, cfg.get(k))), "mod": float(mod.get(k) or 0)} for k in KEYS if k in cfg or mod.get(k)}
 
 
 def merge_into(cfg, incoming, cache=None):
@@ -79,7 +99,7 @@ def merge_into(cfg, incoming, cache=None):
             continue
         mine = float(mod.get(k) or 0)
         if their > mine + 1e-6:
-            cfg[k] = copy.deepcopy(inc["v"])
+            cfg[k] = _eigene_pw(k, copy.deepcopy(inc["v"]), cfg.get(k))
             mod[k] = their
             if cache is not None:
                 cache.accept(cfg, k)

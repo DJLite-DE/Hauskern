@@ -18,6 +18,7 @@ import logging
 import re
 import os
 import secrets
+import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -69,6 +70,54 @@ def is_local(addr):
     return ip.is_private or ip.is_loopback or ip.is_link_local
 
 
+_TAILNET = ipaddress.ip_network("100.64.0.0/10")
+
+
+def is_tailnet(addr, own=None):
+    """Kommt die Anfrage über Tailscale (Adressen 100.64.0.0/10)? Nur, wenn dieser Rechner selbst Tailscale hat –
+    sonst wären das fremde Adressen eines Internet-Anbieters. own = eigene Adresse dieser Verbindung."""
+    def inside(a):
+        try:
+            ip = ipaddress.ip_address(str(a).split("%")[0])
+        except ValueError:
+            return False
+        ip = getattr(ip, "ipv4_mapped", None) or ip
+        return ip.version == 4 and ip in _TAILNET
+    if not inside(addr):
+        return False
+    return os.path.isdir("/sys/class/net/tailscale0") if sys.platform.startswith("linux") else inside(own or "")
+
+
+class LoginGuard:
+    """Bremse gegen PIN-Raten: 5 Versuche je Gerät und insgesamt 40 in 5 Minuten. Der Versuch zählt schon VOR der
+    Prüfung – sonst kämen viele gleichzeitige Anfragen an der Sperre vorbei."""
+    PER_IP, TOTAL, WINDOW = 5, 40, 300
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.tries = {}     # ip → [Zeitpunkte]
+
+    def begin(self, ip):
+        now = time.time()
+        with self.lock:
+            self.tries = {k: v for k, v in ((k, [t for t in v if now - t < self.WINDOW])
+                                            for k, v in self.tries.items()) if v}
+            if len(self.tries.get(ip, [])) >= self.PER_IP or sum(map(len, self.tries.values())) >= self.TOTAL:
+                return False
+            self.tries.setdefault(ip, []).append(now)
+            return True
+
+    def undo(self, ip):
+        """Der Versuch war keiner (PIN stimmt, nur der Zwei-Faktor-Code fehlt noch)."""
+        with self.lock:
+            if self.tries.get(ip):
+                self.tries[ip].pop()
+
+    def ok(self, ip):
+        with self.lock:
+            self.tries.pop(ip, None)
+
+
 class WebServer:
     """api: get_state() -> dict, do_action(dict) -> (ok, msg), cam_png(key) -> bytes|None,
             pin_hash() -> str, sessions() -> set, add_session(hash), app_name, assets_dir"""
@@ -77,7 +126,7 @@ class WebServer:
         self.api, self.port = api, int(port)
         self.httpd = None
         self.error = ""
-        self._fails = {}
+        self._guard_login = LoginGuard()
 
     def start(self):
         self.stop()
@@ -275,8 +324,21 @@ class WebServer:
                 except ValueError:
                     return {}
 
+            def _sync(self, fn, key):
+                """Abgleich vom PC: nichts still abschneiden – zu große oder kaputte Daten werden als Fehler gemeldet."""
+                n = int(self.headers.get("Content-Length") or 0)
+                if not 0 < n <= 5_000_000:
+                    return self._send(413, {"ok": False, "error": "Abgleich: Daten fehlen oder sind zu groß"})
+                try:
+                    data = json.loads(self.rfile.read(n))[key]
+                    if not isinstance(data, dict):
+                        raise ValueError(key)
+                except (ValueError, KeyError, TypeError):
+                    return self._send(400, {"ok": False, "error": "Abgleich: Daten unvollständig"})
+                return self._send(200, fn(data))
+
             def _guard(self):
-                if not is_local(self._client()):
+                if not is_local(self._client()) and not is_tailnet(self._client(), self.connection.getsockname()[0]):
                     self._send(403, {"error": "Nur im Heimnetz oder per VPN erreichbar"})
                     return False
                 return True
@@ -580,10 +642,9 @@ class WebServer:
                     return self._send(200 if ok else 400, {"ok": ok, "msg": msg, "error": None if ok else msg})
                 if u.path == "/api/login":
                     ip = self._client()
-                    f = srv._fails.get(ip, [0, 0.0])
-                    if f[0] >= 5 and time.time() - f[1] < 300:
-                        return self._send(429, {"error": "Zu viele Versuche – bitte 5 Minuten warten"})
                     body = self._body()
+                    if not srv._guard_login.begin(ip):
+                        return self._send(429, {"error": "Zu viele Versuche – bitte 5 Minuten warten"})
                     pin, code = str(body.get("pin", "")), str(body.get("code", "")).strip()
                     if hasattr(srv.api, "login_pin"):
                         usr = srv.api.login_pin(pin) if pin else None
@@ -593,18 +654,17 @@ class WebServer:
                     if usr and hasattr(srv.api, "twofa_login") and not srv.api.twofa_login(usr, code):
                         # Zwei-Faktor: PIN stimmt, jetzt fehlt noch der Code aus der Authenticator-App
                         if not code:
+                            srv._guard_login.undo(ip)
                             return self._send(401, {"need_code": True,
                                                     "error": "Bitte den Code aus deiner Authenticator-App eingeben"})
-                        srv._fails[ip] = [f[0] + 1 if time.time() - f[1] < 300 else 1, time.time()]
                         time.sleep(0.8)
                         return self._send(403, {"need_code": True, "error": "Code falsch – oder schon benutzt, dann kurz auf den nächsten warten"})
                     if usr:
-                        srv._fails.pop(ip, None)
+                        srv._guard_login.ok(ip)
                         tok = secrets.token_urlsafe(32)
                         _call(srv.api.add_session, _tok_hash(tok), usr)
                         return self._send(200, {"ok": True}, extra={
                             "Set-Cookie": f"{COOKIE}={tok}; Max-Age={SESSION_DAYS * 86400}; Path=/; HttpOnly; SameSite=Strict"})
-                    srv._fails[ip] = [f[0] + 1 if time.time() - f[1] < 300 else 1, time.time()]
                     time.sleep(0.8)
                     return self._send(403, {"error": "PIN falsch"})
                 if u.path == "/api/setup":
@@ -651,7 +711,7 @@ class WebServer:
                     if not tok or not got or not is_local(self._client()) or not hmac.compare_digest(tok, got):
                         time.sleep(0.5)
                         return self._send(403, {"error": "Schlüssel falsch"})
-                    return self._send(200, srv.api.lists_sync_server(self._body().get("lists")))
+                    return self._sync(srv.api.lists_sync_server, "lists")
                 if u.path == "/api/data/sync":
                     # PC gleicht Kalender, Personen, Filament, Räume … ab (abgleich.py) – gleiche Absicherung wie bei den Listen
                     tok = getattr(srv.api, "pull_token", lambda: "")()
@@ -659,7 +719,7 @@ class WebServer:
                     if not tok or not got or not is_local(self._client()) or not hmac.compare_digest(tok, got):
                         time.sleep(0.5)
                         return self._send(403, {"error": "Schlüssel falsch"})
-                    return self._send(200, srv.api.data_sync_server(self._body().get("data")))
+                    return self._sync(srv.api.data_sync_server, "data")
                 if u.path == "/api/lists":
                     usr = self._need("lists", 2)
                     if not usr:
@@ -693,14 +753,17 @@ class WebServer:
                         res = srv.api.web_admin("POST", str(b.get("s", "")), op, b.get("id"), b.get("values") or {}, usr)
                     return self._send(200, res)
                 if u.path == "/api/logout":
+                    for part in self.headers.get("Cookie", "").split(";"):
+                        k, _, v = part.strip().partition("=")
+                        if k == COOKIE and v and hasattr(srv.api, "end_session"):
+                            srv.api.end_session(_tok_hash(v))  # auch am Server beenden, nicht nur das Cookie löschen
                     return self._send(200, {"ok": True}, extra={"Set-Cookie": f"{COOKIE}=; Max-Age=0; Path=/"})
                 if u.path == "/api/config":
                     # Einstellungen vom PC übernehmen – verlangt immer die PIN (nicht nur ein Cookie)
                     ip = self._client()
-                    f = srv._fails.get(ip, [0, 0.0])
-                    if f[0] >= 5 and time.time() - f[1] < 300:
-                        return self._send(429, {"error": "Zu viele Versuche – bitte 5 Minuten warten"})
                     body = self._body_large()
+                    if not srv._guard_login.begin(ip):
+                        return self._send(429, {"error": "Zu viele Versuche – bitte 5 Minuten warten"})
                     pin = str(body.get("pin", ""))
                     if hasattr(srv.api, "check_admin_pin"):
                         pin_ok = srv.api.check_admin_pin(pin)
@@ -708,7 +771,6 @@ class WebServer:
                         ph = srv.api.pin_hash()
                         pin_ok = bool(ph and check_pin(pin, ph))
                     if not pin_ok:
-                        srv._fails[ip] = [f[0] + 1, time.time()]
                         time.sleep(0.8)
                         return self._send(403, {"error": "PIN falsch"})
                     if hasattr(srv.api, "login_pin") and hasattr(srv.api, "twofa_login"):
@@ -716,10 +778,12 @@ class WebServer:
                         code = str(body.get("code", "")).strip()
                         if adm and not srv.api.twofa_login(adm, code):
                             if code:
-                                srv._fails[ip] = [f[0] + 1, time.time()]
                                 time.sleep(0.8)
+                            else:
+                                srv._guard_login.undo(ip)
                             return self._send(403, {"need_code": True, "error": "Code falsch oder abgelaufen" if code else
                                                     "Zwei-Faktor ist an – bitte den Code aus der Authenticator-App mitschicken"})
+                    srv._guard_login.ok(ip)
                     cfg = body.get("config")
                     if not isinstance(cfg, dict) or "host" not in cfg:
                         return self._send(400, {"error": "Keine gültigen Einstellungen"})
