@@ -24,8 +24,11 @@ DEFAULT = {
     "hausgeist": {"enabled": False, "time": "21:30", "last": ""},
     "ki": {"enabled": False, "url": "", "model": "qwen2.5:7b"},
 }
-MUELL_RE = re.compile(r"tonne|müll|muell|abfall|altpapier|papier|bio(?:abfall|tonne|müll)?\b|gelb|gelber sack|"
-                      r"rest(?:müll|abfall)?\b|wertstoff|sperr|glas|leichtverpack|lvp|grünschnitt|schadstoff", re.I)
+# Eindeutige Wörter dürfen überall im Titel stehen, kurze wie „Bio“ oder „Papier“ nur, wenn sonst nichts dabei ist
+MUELL_RE = re.compile(r"müll(?!er)|muell(?!er)|abfall|abfuhr|tonnen?\b|altpapier|altglas|glascontainer|gelbe[rn]?\s+s[aä]ck|"
+                      r"wertstoff|sperrgut|leichtverpack|\blvp\b|grünschnitt|gruenschnitt|schadstoff(?!arm|frei)", re.I)
+MUELL_KURZ = {"bio", "papier", "pappe", "rest", "glas", "gelb", "blau", "grau", "braun", "schwarz"}
+MUELL_FUELL = {"und", "u", "leerung", "abholung", "wird", "abgeholt", "heute", "morgen", "sack"}
 WOCHENTAG = ["Montag", "Dienstag", "Mittwoch", "Donnerstag", "Freitag", "Samstag", "Sonntag"]
 
 
@@ -60,6 +63,9 @@ def due(sub, now=None, key=None):
 def ist_muell(title, extra_words=""):
     if MUELL_RE.search(title or ""):
         return True
+    w = set(re.findall(r"[a-zäöüß]+", (title or "").lower()))
+    if w & MUELL_KURZ and w <= MUELL_KURZ | MUELL_FUELL:
+        return True
     for w in [x.strip() for x in str(extra_words or "").split(",") if x.strip()]:
         if w.lower() in (title or "").lower():
             return True
@@ -93,7 +99,7 @@ def naechste_abfuhr(events, ab, extra_words="", tage=21):
 # --------------------------------------------------------------------------- #
 # Morgen-Briefing
 # --------------------------------------------------------------------------- #
-def termine_heute(events, heute):
+def termine_heute(events, heute, extra_words=""):
     out = []
     for e in events or []:
         s, en = e.get("start"), e.get("end")
@@ -105,7 +111,7 @@ def termine_heute(events, heute):
             hit = d0 <= heute < max(d1, d0 + dt.timedelta(days=1))
         else:
             hit = d0 == heute
-        if hit and not ist_muell(e.get("title", "")):
+        if hit and not ist_muell(e.get("title", ""), extra_words):
             out.append(("ganztägig" if e.get("allday") else s.strftime("%H:%M")) + " " + e.get("title", ""))
     return out
 
@@ -125,7 +131,7 @@ def briefing(info, now=None):
         zeilen.append(z)
         if w.get("warn"):
             zeilen.append(f"⚠️ {w['warn']}")
-    t = termine_heute(info.get("events"), heute)
+    t = termine_heute(info.get("events"), heute, info.get("muell_words", ""))
     if t:
         zeilen.append("📅 " + (" · ".join(t[:5]) + (f" (+{len(t) - 5})" if len(t) > 5 else "")))
     else:
@@ -163,7 +169,7 @@ def tagesdaten(events, t0, t1):
     fakten = []
     kommen = [e for e in ev if e[1] == "Anwesenheit"]
     drucke = [e for e in ev if e[1] == "Drucker" and re.search(r"fertig|abgebrochen|Fehler", e[3] or "", re.I)]
-    probleme = [e for e in ev if re.search(r"⚠|Problem|fehlgeschlagen|offline|weg|Fehler", e[3] or "")
+    probleme = [e for e in ev if re.search(r"⚠|Problem|fehlgeschlagen|offline|\bweg\b|Fehler", e[3] or "")
                 and e[1] not in ("Anwesenheit",) and e[2] not in ("Diagnose", "Hausgeist", "Morgen-Briefing")]
     for e in kommen[:12]:
         fakten.append(f"{time.strftime('%H:%M', time.localtime(e[0]))} {e[2]} {e[3]}".strip())

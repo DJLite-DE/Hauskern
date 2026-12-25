@@ -39,6 +39,7 @@ class Client:
         self.subs, self.keepalive = list(subs), keepalive
         self.connected, self.error = False, ""
         self._sock, self._lock = None, threading.Lock()
+        self._rx, self._last_rx, self._war_da = bytearray(), 0.0, False
         self._stop = threading.Event()
         self._thread = None
 
@@ -69,27 +70,37 @@ class Client:
         self._send(bytes([0x30 | (1 if retain else 0)]) + _remlen(len(data)) + data)
 
     # ---------------- empfangen ----------------
-    def _recv_exact(self, n):
-        buf = b""
-        while len(buf) < n:
-            chunk = self._sock.recv(n - len(buf))
+    def _read_packet(self):
+        """Ein Paket lesen. Kommt es nur halb an (Zeitüberschreitung), bleibt der Anfang in self._rx liegen und das
+        nächste Lesen macht dort weiter – sonst geriete der Datenstrom aus dem Takt."""
+        while True:
+            pkt = self._take_packet()
+            if pkt:
+                return pkt
+            chunk = self._sock.recv(65536)
             if not chunk:
                 raise ConnectionError("Verbindung geschlossen")
-            buf += chunk
-        return buf
+            self._rx += chunk
+            self._last_rx = time.time()
 
-    def _read_packet(self):
-        head = self._recv_exact(1)[0]
-        mult, length = 1, 0
+    def _take_packet(self):
+        mult, length, i = 1, 0, 1
         while True:
-            b = self._recv_exact(1)[0]
+            if len(self._rx) <= i:
+                return None
+            b = self._rx[i]
+            i += 1
             length += (b & 0x7F) * mult
             if not b & 0x80:
                 break
             mult *= 128
-            if mult > 128 ** 4:
-                raise ConnectionError("MQTT: kaputtes Paket")
-        return head, (self._recv_exact(length) if length else b"")
+            if i > 4:
+                raise ConnectionError("kaputtes Paket")
+        if len(self._rx) < i + length:
+            return None
+        head, body = self._rx[0], bytes(self._rx[i:i + length])
+        del self._rx[:i + length]
+        return head, body
 
     def _session(self):
         raw = socket.create_connection((self.host, self.port), timeout=8)
@@ -105,6 +116,7 @@ class Client:
             payload += _s(self.user)
         if self.pw:
             payload += _s(self.pw)
+        self._rx, self._last_rx = bytearray(), time.time()
         self._send(bytes([0x10]) + _remlen(len(var) + len(payload)) + var + payload)
         head, body = self._read_packet()
         if head >> 4 != 2 or len(body) < 2 or body[1] != 0:
@@ -113,7 +125,7 @@ class Client:
         for i, t in enumerate(self.subs):
             sub = struct.pack("!H", i + 1) + _s(t) + b"\x00"
             self._send(bytes([0x82]) + _remlen(len(sub)) + sub)
-        self.connected, self.error = True, ""
+        self.connected, self.error, self._war_da = True, "", True
         try:
             self.on_connect()
         except Exception:  # noqa: BLE001
@@ -125,6 +137,8 @@ class Client:
                 head, body = self._read_packet()
             except (socket.timeout, TimeoutError):
                 head = None
+            if time.time() - self._last_rx > self.keepalive * 2:  # Server weg, ohne sich zu verabschieden
+                raise ConnectionError("MQTT-Server antwortet nicht mehr")
             if time.time() - last_ping > self.keepalive * 0.6:
                 self._send(b"\xC0\x00")  # PINGREQ
                 last_ping = time.time()
@@ -146,6 +160,8 @@ class Client:
                 delay = 2
             except Exception as e:  # noqa: BLE001
                 self.error = str(e) or type(e).__name__
+                if self._war_da:  # war schon verbunden → schnell wieder versuchen
+                    delay, self._war_da = 2, False
             self.connected = False
             try:
                 if self._sock:

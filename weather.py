@@ -227,7 +227,7 @@ def house_tips(cur, today, air=None, minutely=None):
         tips.append("🧊 Frostgefahr – Auto-Scheiben, Wasserhähne draußen und Pflanzen schützen.")
     if today and (today.get("max") or 0) >= 28:
         tips.append("☀️ Heißer Tag – tagsüber Rollläden zu, abends und nachts lüften.")
-    elif today and (today.get("max") or 99) < 8 and cur.get("hum") is not None:
+    elif today and (99 if today.get("max") is None else today["max"]) < 8 and cur.get("hum") is not None:
         tips.append("🔥 Kalter Tag – Heizung läuft; kurz stoßlüften statt Fenster kippen.")
     if (cur.get("gusts") or 0) >= 60:
         tips.append("🌬️ Sturmböen – Sonnenschirm, Gartenmöbel und Fenster sichern.")

@@ -326,7 +326,7 @@ class FritzClient:
         self.host = host
         self.tr = TR064(host, user, password)
         self.aha = AHA(host, user, password)
-        self._last_bytes = None  # (zeit, gesendet, empfangen)
+        self._last_bytes = None  # (zeit, gesendet, empfangen, laufzeit der Box, laufzeit der Verbindung)
 
     def connect(self):
         self.tr.load()
@@ -371,11 +371,16 @@ class FritzClient:
             recv = int(self.tr.call(S_COMMON, "GetTotalBytesReceived").get("NewTotalBytesReceived") or 0)
             now = time.time()
             if self._last_bytes:
-                t0, s0, r0 = self._last_bytes
+                t0, s0, r0, u0, w0 = self._last_bytes
                 dt = max(0.5, now - t0)
-                d["rate_up"] = ((sent - s0) % 2**32) / dt
-                d["rate_down"] = ((recv - r0) % 2**32) / dt
-            self._last_bytes = (now, sent, recv)
+                up, down = ((sent - s0) % 2**32) / dt, ((recv - r0) % 2**32) / dt
+                # Nach Neustart/Neuverbindung zählen die Zähler ab 0 – das ist kein Überlauf und keine Rekordrate
+                neu = d["uptime"] < u0 or d.get("wan_uptime", 0) < w0
+                zu_viel = any(rate * 8 > max(1.5 * (d.get(grenze) or 0), 5e9 if not d.get(grenze) else 0) and jetzt < vor
+                              for rate, grenze, jetzt, vor in ((up, "max_up", sent, s0), (down, "max_down", recv, r0)))
+                if not neu and not zu_viel:
+                    d["rate_up"], d["rate_down"] = up, down
+            self._last_bytes = (now, sent, recv, d["uptime"], d.get("wan_uptime", 0))
         except FritzError:
             pass
         return d
@@ -517,7 +522,9 @@ class FritzClient:
 
     def set_switch(self, dev, on):
         if dev.get("switch") is not None or dev.get("is_group"):
-            self.aha.cmd("setswitchon" if on else "setswitchoff", ain=dev["ain"])
+            r = self.aha.cmd("setswitchon" if on else "setswitchoff", ain=dev["ain"])
+            if str(r).strip().lower() == "inval":  # so antwortet die Box, wenn das Gerät nicht erreichbar ist
+                raise FritzError(f"{dev.get('name') or 'Gerät'} ist nicht erreichbar")
         elif dev.get("simpleonoff") is not None:
             self.aha.cmd("setsimpleonoff", ain=dev["ain"], onoff=1 if on else 0)
         else:

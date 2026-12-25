@@ -99,6 +99,8 @@ def expand_rrule(start, rule, win_start, win_end, exdates=(), limit=1000):
             until = until.replace(hour=23, minute=59, second=59)
     byday = [WD[d[-2:]] for d in r.get("BYDAY", "").split(",") if d[-2:] in WD]
     bymonthday = [int(x) for x in r.get("BYMONTHDAY", "").split(",") if x.strip().lstrip("-").isdigit()]
+    bymonth = [int(x) for x in r.get("BYMONTH", "").split(",") if x.strip().isdigit()]
+    setpos = [int(x) for x in r.get("BYSETPOS", "").split(",") if x.strip().lstrip("+-").isdigit()]
     ex = {_as_dt(e) for e in exdates}
     out, n = [], 0
     s0 = _as_dt(start)
@@ -116,6 +118,34 @@ def expand_rrule(start, rule, win_start, win_end, exdates=(), limit=1000):
             out.append(occ if isinstance(start, dt.datetime) else occ.date())
         return occ < win_end and len(out) < limit
 
+    def im_monat(base):
+        """Alle Tage eines Monats (base = Monatserster), die zu BYDAY/BYMONTHDAY passen."""
+        tage = [base + dt.timedelta(days=i) for i in range(31)]
+        tage = [d for d in tage if d.month == base.month]
+        cands = []
+        if byday:
+            # z. B. 1MO (erster Montag), -1FR (letzter Freitag) oder MO (jeder Montag)
+            for tok in r["BYDAY"].split(","):
+                m = re.fullmatch(r"([+-]?\d+)?(MO|TU|WE|TH|FR|SA|SU)", tok.strip())
+                if not m:
+                    continue
+                days, nth = [d for d in tage if d.weekday() == WD[m.group(2)]], int(m.group(1) or 0)
+                if nth > 0 and len(days) >= nth:
+                    cands.append(days[nth - 1])
+                elif nth < 0 and len(days) >= -nth:
+                    cands.append(days[nth])
+                elif nth == 0:
+                    cands += days
+            if bymonthday:  # z. B. „Freitag, der 13.“
+                erlaubt = {md if md > 0 else len(tage) + 1 + md for md in bymonthday}
+                cands = [c for c in cands if c.day in erlaubt]
+        else:
+            for md in bymonthday or [s0.day]:
+                tag = md if md > 0 else len(tage) + 1 + md
+                if 1 <= tag <= len(tage):  # z. B. kein 31. im Februar
+                    cands.append(tage[tag - 1])
+        return [c.replace(hour=s0.hour, minute=s0.minute, second=s0.second) for c in cands]
+
     period = 0
     for _ in range(100000):
         if freq == "DAILY":
@@ -132,43 +162,29 @@ def expand_rrule(start, rule, win_start, win_end, exdates=(), limit=1000):
             except ValueError:
                 period += 1
                 continue
-            cands = []
-            if byday and "BYDAY" in r:
-                # z. B. 1MO (erster Montag) oder -1FR (letzter Freitag)
-                for tok in r["BYDAY"].split(","):
-                    m = re.fullmatch(r"([+-]?\d)?(MO|TU|WE|TH|FR|SA|SU)", tok.strip())
-                    if not m:
-                        continue
-                    wd, nth = WD[m.group(2)], int(m.group(1) or 0)
-                    days = [base + dt.timedelta(days=i) for i in range(31)
-                            if (base + dt.timedelta(days=i)).month == base.month
-                            and (base + dt.timedelta(days=i)).weekday() == wd]
-                    if nth > 0 and len(days) >= nth:
-                        cands.append(days[nth - 1])
-                    elif nth < 0 and len(days) >= -nth:
-                        cands.append(days[nth])
-                    elif nth == 0:
-                        cands += days
-            else:
-                for md in bymonthday or [s0.day]:
-                    try:
-                        if md < 0:
-                            nxt = _add_months(base, 1)
-                            cands.append(nxt + dt.timedelta(days=md))
-                        else:
-                            cands.append(base.replace(day=md))
-                    except ValueError:
-                        pass  # z. B. 31. im Februar
-            cands = [c.replace(hour=s0.hour, minute=s0.minute, second=s0.second) for c in cands]
+            cands = im_monat(base)
         elif freq == "YEARLY":
-            try:
-                cands = [s0.replace(year=s0.year + period * interval)]
-            except ValueError:  # 29. Februar
+            jahr = s0.year + period * interval
+            if jahr > 9998:
+                break
+            if byday and not bymonth and re.search(r"\d", r.get("BYDAY", "")):
+                cands = []  # „20. Montag im Jahr“ – kommt in Kalendern praktisch nicht vor
+            else:
                 cands = []
+                for mo in bymonth or (range(1, 13) if byday else [s0.month]):
+                    if 1 <= mo <= 12:
+                        cands += im_monat(s0.replace(year=jahr, month=mo, day=1))
         else:
             return [start] if win_start <= s0 < win_end else []
+        if bymonth:
+            cands = [c for c in cands if c.month in bymonth]
+        cands = sorted(set(cands))
+        if setpos:  # Outlook: „erster Montag im Monat“ = BYDAY=MO;BYSETPOS=1
+            cands = sorted({cands[p - 1 if p > 0 else p] for p in setpos if p and abs(p) <= len(cands)})
+        if not cands and s0 + dt.timedelta(days=period * interval) >= win_end:
+            break  # Regel ohne Treffer: nicht endlos suchen
         cont = True
-        for c in sorted(cands):
+        for c in cands:
             if not emit(c):
                 cont = False
                 break

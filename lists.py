@@ -15,10 +15,11 @@ import uuid
 DEFAULT = {"einkauf": {"name": "Einkaufsliste", "icon": "🛒", "items": []},
            "aufgaben": {"name": "Aufgaben", "icon": "✅", "items": []}}
 MAX_ITEMS = 300
+MAX_TEXT = 200         # längster Eintrag (Zeichen)
 KEEP_DONE_DAYS = 7     # erledigte Einträge verschwinden danach von selbst
 KEEP_GONE_DAYS = 30    # so lange merkt sich eine Liste, was gelöscht wurde (für den Abgleich)
 
-# Siri: „Milch und Eier auf die Einkaufsliste“, „setz Brot auf die Liste“, „Müll rausbringen auf die Aufgaben“
+# Siri: „Milch auf die Einkaufsliste“, „setz Brot auf die Liste“, „Müll rausbringen auf die Aufgaben“
 ADD_RE = re.compile(r"^(?:bitte\s+)?(?:setz(?:e)?|schreib(?:e)?|pack(?:e)?|füg(?:e)?|tu|trag(?:e)?|notier(?:e)?)?\s*"
                     r"(?P<what>.+?)\s+(?:auf|zur|zu der|in die|an die)\s+(?:die\s+|meine\s+|unsere\s+)?"
                     r"(?P<list>einkaufsliste|einkaufszettel|liste|aufgabenliste|aufgaben|to\s?do\s?liste|todo)"
@@ -44,16 +45,13 @@ def which(word):
     return "aufgaben" if w.startswith(("aufgabe", "todo")) else "einkauf"
 
 
-def split_items(text):
-    """„Milch, Eier und 2 Brot“ → ["Milch", "Eier", "2 Brot"]"""
-    # Komma zwischen zwei Ziffern („0,75€“, „1,5 l Milch“) gehört zum Preis bzw. zur Menge und trennt nicht
-    parts = re.split(r"\s*(?:(?<!\d),|,(?!\d)|;|\bund\b|\bsowie\b|\+)\s*", text.strip(), flags=re.I)
-    out = []
-    for p in parts:
-        p = re.sub(r"^(?:noch\s+)?(?:ein(?:e|en|em)?\s+|etwas\s+)?", "", p.strip(), flags=re.I).strip(" .!?")
-        if p:
-            out.append(p[:1].upper() + p[1:80])
-    return out
+def one_item(text):
+    """Eine Eingabe = ein Eintrag, genau wie geschrieben: „Mayo normal und Vegan“ → ["Mayo normal und Vegan"].
+
+    Bewusst KEIN Trennen an „und“, Komma, „+“ …: Wer zwei Einträge will, legt zwei an."""
+    t = re.sub(r"\s+", " ", text or "").strip()
+    t = re.sub(r"^(?:noch\s+)?(?:ein(?:e|en|em)?\s+|etwas\s+)?", "", t, flags=re.I).strip(" .!?")
+    return [t[:1].upper() + t[1:MAX_TEXT]] if t else []
 
 
 def _now():
@@ -90,7 +88,7 @@ def add(lst, texts, by=""):
             new.append(done_same["text"])
             open_[norm(t)] = done_same
             continue
-        it = {"id": uuid.uuid4().hex[:8], "text": t[:80], "done": False, "by": by, "ts": int(time.time()), "done_ts": None,
+        it = {"id": uuid.uuid4().hex[:8], "text": t[:MAX_TEXT], "done": False, "by": by, "ts": int(time.time()), "done_ts": None,
               "mod": _now()}
         lst["items"].append(it)
         open_[norm(t)] = it
@@ -238,7 +236,7 @@ def siri(cfg, text, by, can_edit):
             return "Das darfst du leider nicht."
         key = which(m.group("list"))
         lst = ls[key]
-        new, dup = add(lst, split_items(m.group("what")), by)
+        new, dup = add(lst, one_item(m.group("what")), by)
         if not new and dup:
             return f"{', '.join(dup)} steht schon drauf."
         if not new:

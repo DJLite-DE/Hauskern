@@ -138,7 +138,7 @@ def command(app, cid, cmd, value=None):
         val = max(8.0, min(28.0, round(float(value) * 2) / 2))
         msg = app.run_action({"type": "thermostat", "ain": ident, "value": val})
     elif typ == "therm" and cmd == "off":
-        app.jobs.put(("action", lambda c, a=ident: c.set_thermostat(a, "aus")))  # Wort, keine Zahl: sonst 28 °C
+        app.run_action({"type": "thermostat", "ain": ident, "value": "aus"})  # Wort, keine Zahl: sonst 28 °C
         msg = f"{s.get('name')} aus"
     elif typ == "therm" and cmd == "on":
         msg = app.run_action({"type": "thermostat", "ain": ident, "value": 20.0})

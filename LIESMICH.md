@@ -2,6 +2,39 @@
 
 # Hauskern – dein Zuhause, lokal, an einem Ort
 
+## Neu in Version 8.26.2: Großer Fehler-Rundgang 🔍🛠
+
+**🔄 „Einstellungen an den Heimserver senden“**
+- Was nur am Heimserver oder am Handy eingerichtet wurde, bleibt jetzt erhalten: Kopie außer Haus samt Passwort, Paperless, Alltag, Wächter, Alexa & Google, Waschmaschine & Co., eigene Automationen und Kameras.
+- Eine am Handy später geänderte Automation wird nicht mehr vom älteren Stand am PC überschrieben. Fehlt am PC ein Passwort, gilt weiter das vom Server.
+
+**📷 Kameras und Drucker**
+- Kameras, die beim Start aus waren, werden von selbst nachverbunden – mit Schwenken, Positionen und Bewegungsmeldung.
+- Ein ausgeschalteter Drucker gilt nach gut anderthalb Minuten als „nicht verbunden“, statt noch lange als verbunden.
+- Filament wird nicht mehr doppelt abgezogen, wenn PC und Heimserver laufen.
+
+**↻ Automationen und Schalten**
+- War ein Gerät kurz nicht erreichbar, geht das Umschalten nicht mehr verloren. Klappt ein Befehl nicht, versucht Hauskern es noch einmal, danach steht der Fehler im Logbuch.
+- „Warten“-Schritte laufen nach einem Neustart weiter, Schwellen („unter 18 °C“) melden sich danach nicht noch einmal.
+- Eine fehlerhafte Automation hält die anderen nicht mehr auf.
+- Das Gast-WLAN mit Zeitlimit geht auch dann aus, wenn die FRITZ!Box gerade nicht geantwortet hat.
+- Das Handy sagt jetzt, wenn ein Gerät nicht erreichbar ist.
+
+**🎙 Siri**
+- „Lampe auf 100 Prozent“ stellt 100 % ein. „… in 10 Minuten aus“ und „… nicht aus“ schalten nichts mehr sofort. „Waschmaschine aus“ schaltet die Steckdose.
+
+**🔔 Meldungen und Kalender**
+- Push-Nachrichten warten bei Internetausfall bis zu 6 Stunden und kommen dann nach.
+- Verlängerte Unwetterwarnungen kommen nicht mehr doppelt.
+- „Erster Montag im Monat“ und „zweiter Sonntag im Mai“ stehen am richtigen Tag. Der „Glasfaser-Techniker“ ist keine Müllabfuhr mehr.
+
+**Außerdem:** Das Fenster „Waschmaschine & Co.“ öffnet sich am PC wieder, keine falschen Rekordwerte in der Internet-Kurve nach einem Neustart der FRITZ!Box, und ffmpeg wird nur noch mit gültiger Prüfsumme installiert.
+
+## Neu in Version 8.26.1: Listen trennen nichts mehr 🛒
+
+- **Eine Eingabe = ein Eintrag:** „Mayo normal und Vegan“ bleibt genau so stehen. Hauskern trennt nicht mehr an „und“, Komma, „+“ oder Semikolon – am Handy, am PC und mit Siri. Wer zwei Einträge möchte, legt zwei an.
+- Einträge dürfen jetzt bis zu 200 Zeichen lang sein (vorher 80).
+
 ## Neu in Version 8.26.0: Stabilität – Hauskern passt besser auf deine Daten auf 🛟🔒
 
 **🛟 Sicherungen**
@@ -454,9 +487,9 @@ Waschmaschine & Co., Stromkosten, Heizungs-Check, Batterie-Übersicht, Siri.
 
 **Einkaufsliste & Aufgaben** (Handy: Bereich „Listen“ · PC: Kachel bei Personen oder ⋯ Mehr)
 - Gemeinsame Listen für die ganze Familie – was einer einträgt, sehen alle sofort.
-- Mehrere Sachen auf einmal: „Milch, Eier und Brot“. Steht schon drauf? Dann kommt es nicht doppelt.
+- Jede Eingabe wird ein Eintrag, genau wie geschrieben. Steht schon drauf? Dann kommt es nicht doppelt.
 - Antippen = abhaken. Erledigte verschwinden nach 7 Tagen von selbst.
-- **Siri:** „Milch und Eier auf die Liste“, „Was steht auf der Einkaufsliste?“, „Was brauchen wir?“,
+- **Siri:** „Milch auf die Liste“, „Was steht auf der Einkaufsliste?“, „Was brauchen wir?“,
   „Eier gekauft“, „Fenster putzen auf die Aufgabenliste“.
 - Eigenes Recht „Einkaufsliste & Aufgaben“ – alle bisherigen Familienmitglieder dürfen sie sofort benutzen.
 

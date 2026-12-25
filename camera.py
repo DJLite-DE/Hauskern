@@ -8,6 +8,7 @@ ffmpeg wird gesucht: im App-Ordner (ffmpeg.exe oder ffmpeg\\bin\\ffmpeg.exe), da
 """
 import hashlib
 import os
+import re
 import shutil
 import urllib.error
 import urllib.request
@@ -85,6 +86,8 @@ def install_ffmpeg(progress=lambda done, total: None, cancel=lambda: False):
             expected = r.read().decode(errors="ignore").split()[0].strip().lower()
     except Exception:
         pass
+    if not expected or not re.fullmatch(r"[0-9a-f]{64}", expected):  # ungeprüft wird nichts installiert
+        raise SetupError("Die Prüfsumme konnte nicht geladen werden – bitte später noch einmal versuchen")
     urls = [FF_URL]
     try:
         with _get(FF_VER_URL) as r:
@@ -110,7 +113,7 @@ def install_ffmpeg(progress=lambda done, total: None, cancel=lambda: False):
                     h.update(chunk)
                     done += len(chunk)
                     progress(done, total)
-            if expected and h.hexdigest() != expected:
+            if h.hexdigest() != expected:
                 raise SetupError("Prüfsumme stimmt nicht – Download beschädigt")
             with zipfile.ZipFile(tmp) as z:
                 name = next((n for n in z.namelist() if n.lower().endswith("/bin/ffmpeg.exe")), None)

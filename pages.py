@@ -4788,6 +4788,10 @@ class AppliancesDialog(tk.Toplevel):
         self.wait_window(d)
         self.render()
 
+    def report(self):
+        c = self._sel()
+        self.app.bug_dialog("smart", f"Es geht um „{c['name']}“ (Waschmaschine & Co.).\n\nWas nicht klappt: " if c else "")
+
     def delete(self):
         a = self._sel()
         if a and messagebox.askyesno(APP, f"„{a['name']}“ entfernen?", parent=self):
@@ -5983,7 +5987,7 @@ class ListsDialog(tk.Toplevel):
         ttk.Button(b, text="Löschen", command=self.remove).pack(side="left", padx=6)
         ttk.Button(b, text="Erledigte löschen", command=lambda: self.op("clear")).pack(side="left")
         ttk.Button(b, text="Schließen", command=self.destroy).pack(side="right")
-        ttk.Label(f, text="Doppelklick = abhaken · mehrere auf einmal mit Komma · Siri: „Milch auf die Liste“",
+        ttk.Label(f, text="Doppelklick = abhaken · eine Eingabe = ein Eintrag · Siri: „Milch auf die Liste“",
                   style="Muted.TLabel").pack(anchor="w", pady=(8, 0))
         self.bind("<Escape>", lambda ev: self.destroy())
         self.items = []

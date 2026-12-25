@@ -103,12 +103,14 @@ def send_telegram(cfg, title, text, prio, click, image):
     token, chat = _clean_token(cfg.get("token")), str(cfg.get("chat_id") or "").strip()
     if not (token and chat):
         raise PushError("Bot-Token und Chat-ID eintragen")
+    if image:  # Bildtexte dürfen höchstens 1024 Zeichen haben – vor dem Einpacken kürzen, nicht mittendrin
+        title, text = title[:150], text if len(text or "") <= 650 else text[:650] + " …"
     msg = f"<b>{_esc(title)}</b>" + (f"\n{_esc(text)}" if text else "") + (f"\n<a href=\"{click}\">Hauskern öffnen</a>"
                                                                            if click else "")
     base = f"https://api.telegram.org/bot{token}"
     if image:
         mime, ext = _img_mime(image)
-        body, ctype = _multipart({"chat_id": chat, "caption": msg[:1000], "parse_mode": "HTML",
+        body, ctype = _multipart({"chat_id": chat, "caption": msg, "parse_mode": "HTML",
                                   "disable_notification": "true" if prio <= 1 else "false"},
                                  [("photo", f"hauskern.{ext}", image, mime)])
         req = urllib.request.Request(base + "/sendPhoto", data=body, headers={"Content-Type": ctype})
@@ -201,6 +203,7 @@ class Pusher:
             key = title + "|" + text
             if time.time() - self._recent.get(key, 0) < 60:  # nicht doppelt innerhalb einer Minute
                 return False
+            self._recent = {k: t for k, t in self._recent.items() if time.time() - t < 60}
             self._recent[key] = time.time()
         self.q.put((dict(cfg), title, text, 4 if important else 3, click, image_fn))
         return True
@@ -210,26 +213,57 @@ class Pusher:
         SENDERS[cfg.get("service", "ntfy")](cfg.get(cfg.get("service", "ntfy"), {}), title, text,
                                              4 if important else 3, click, image)
 
+    WARTEN = (5, 30, 120, 300, 600, 1200, 1800)   # danach alle 30 Minuten
+    AUFGEBEN_S = 6 * 3600
+    HOECHSTENS = 60
+
+    @staticmethod
+    def _voruebergehend(text):
+        """Kein Internet, Dienst überlastet oder „zu viele Anfragen“ → später noch einmal. Falscher Token u. Ä. → nicht."""
+        return not text.startswith("HTTP 4") or text.startswith(("HTTP 429", "HTTP 408"))
+
     def _run(self):
+        wartend = []   # [fällig, seit, Versuche, Bild, Auftrag]
         while True:
-            cfg, title, text, prio, click, image_fn = self.q.get()
-            image = None
-            if image_fn:
-                try:
-                    image = image_fn()
-                except Exception:
-                    image = None
-            svc = cfg.get("service", "ntfy")
-            for attempt in range(2):
-                try:
-                    SENDERS[svc](cfg.get(svc, {}), title, text, prio, click, image)
-                    self.on_result(True, title)
-                    break
-                except PushError as e:
-                    if attempt == 1 or str(e).startswith("HTTP 4"):
-                        self.on_result(False, f"{SERVICES.get(svc, svc)}: {e}")
-                        break
-                    time.sleep(5)
-                except Exception as e:  # pragma: no cover
-                    self.on_result(False, f"{type(e).__name__}: {e}")
-                    break
+            naechste = min((w[0] for w in wartend), default=None)
+            try:
+                auftrag = self.q.get(timeout=None if naechste is None else max(0.05, naechste - time.time()))
+                image = None
+                if auftrag[5]:
+                    try:
+                        image = auftrag[5]()
+                    except Exception:  # noqa: BLE001 – ohne Bild ist besser als gar nicht
+                        image = None
+                faellig = [[0, time.time(), 0, image, auftrag]]
+            except queue.Empty:
+                now = time.time()
+                faellig = sorted((w for w in wartend if w[0] <= now), key=lambda w: w[1])
+                wartend = [w for w in wartend if w[0] > now]
+            for w in faellig:
+                if self._senden(w):
+                    wartend.append(w)
+            if len(wartend) > self.HOECHSTENS:
+                wartend = sorted(wartend, key=lambda w: w[1])[-self.HOECHSTENS:]
+
+    def _senden(self, w):
+        """Ein Versuch. True = später noch einmal."""
+        _t, seit, n, image, (cfg, title, text, prio, click, _fn) = w
+        svc = cfg.get("service", "ntfy")
+        if time.time() - seit > 300:
+            text = (text + "\n" if text else "") + time.strftime("(verspätet, von %H:%M Uhr)", time.localtime(seit))
+        try:
+            SENDERS[svc](cfg.get(svc, {}), title, text, prio, click, image)
+            self.on_result(True, title)
+            return False
+        except PushError as e:
+            if not self._voruebergehend(str(e)) or time.time() - seit > self.AUFGEBEN_S:
+                self.on_result(False, f"{SERVICES.get(svc, svc)}: {e}")
+                return False
+            if n == 1:  # nur einmal melden, nicht bei jedem Versuch
+                self.on_result(False, f"{SERVICES.get(svc, svc)}: {e} – ich versuche es weiter")
+            w[0] = time.time() + (max(60, self.WARTEN[min(n, 6)]) if "429" in str(e) else self.WARTEN[min(n, 6)])
+            w[2] = n + 1
+            return True
+        except Exception as e:  # noqa: BLE001
+            self.on_result(False, f"{type(e).__name__}: {e}")
+            return False

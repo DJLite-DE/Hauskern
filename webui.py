@@ -1034,7 +1034,7 @@ button.b.acc{background:linear-gradient(135deg,#5b9bff,#3d7ef0);box-shadow:0 6px
 <div id="sv"><div class="top"><button class="b" id="sv_back" onclick="svBack()">‹</button><b id="sv_t">Einstellungen</b><button class="b" onclick="svClose()">Fertig</button></div><div class="sb" id="sv_b"></div></div>
 <div id="wv"><div class="top"><b style="font-size:18px;flex:1">📰 Was ist neu?</b><button class="b acc" onclick="closeWN()">Alles klar 👍</button></div><div class="sb" id="wbody"></div></div>
 <div id="lsv"><div class="top"><b style="font-size:18px;flex:1" id="lst">🛒 Einkaufsliste</b><button class="b" onclick="closeOv('lsv')">Fertig</button></div>
-<div class="sb"><div class="row" style="gap:6px;margin:10px 0" id="lstabs"></div><div id="lsadd" class="row" style="flex-wrap:nowrap;gap:6px;margin-bottom:8px"><input id="lsin" placeholder="z. B. Milch, Eier, Brot" enterkeyhint="done" autocomplete="off" onkeydown="if(event.key==='Enter'){event.preventDefault();lsAdd()}"><button class="b acc" onclick="lsAdd()">＋</button></div><div id="lsbody"></div></div></div>
+<div class="sb"><div class="row" style="gap:6px;margin:10px 0" id="lstabs"></div><div id="lsadd" class="row" style="flex-wrap:nowrap;gap:6px;margin-bottom:8px"><input id="lsin" placeholder="z. B. Mayo normal und vegan" enterkeyhint="done" autocomplete="off" onkeydown="if(event.key==='Enter'){event.preventDefault();lsAdd()}"><button class="b acc" onclick="lsAdd()">＋</button></div><div id="lsbody"></div></div></div>
 <div id="clv"><div class="top"><b style="font-size:18px;flex:1">📞 Anrufe</b><button class="b" onclick="closeOv('clv')">Fertig</button></div><div class="sb" id="clbody"></div></div>
 <div id="hcv"><div class="top"><b style="font-size:18px;flex:1">🔥 Heizungs-Check</b><button class="b" onclick="closeOv('hcv')">Fertig</button></div><div class="sb" id="hcbody"></div></div>
 <div id="bv"><div class="top"><b style="font-size:18px;flex:1">🔋 Batterien</b><button class="b" onclick="closeOv('bv')">Fertig</button></div><div class="sb" id="bbody"></div></div>
@@ -1347,13 +1347,13 @@ let LS={cur:"einkauf",data:null};
 async function openList(k){LS.cur=k||"einkauf";$("#lsv").style.display="block";document.body.style.overflow="hidden";const j=await aGet("/api/lists");LS.data=j.lists;renderList()}
 function renderList(){const D=LS.data;if(!D)return;const L=D[LS.cur];const ed=R("lists")>=2;
  $("#lst").textContent=L.icon+" "+L.name;$("#lsadd").style.display=ed?"flex":"none";
- $("#lsin").placeholder=LS.cur=="einkauf"?"z. B. Milch, Eier, Brot":"z. B. Müll rausbringen";
+ $("#lsin").placeholder=LS.cur=="einkauf"?"z. B. Mayo normal und vegan":"z. B. Müll rausbringen";
  $("#lstabs").innerHTML=Object.keys(D).map(k=>`<button class="b ${k==LS.cur?"acc":""}" onclick="LS.cur='${k}';renderList()">${D[k].icon} ${esc(D[k].name)} ${D[k].items.filter(i=>!i.done).length||""}</button>`).join("");
  const open=L.items.filter(i=>!i.done),done=L.items.filter(i=>i.done);
  let h=open.map(i=>`<div class="li2" onclick="${ed?`lsOp('done','${i.id}')`:""}"><span class="ck"></span><span class="tx2">${esc(i.text)}</span>${i.by?`<span class="by">${esc(i.by)}</span>`:""}</div>`).join("")||'<p class="hint">Nichts offen 👍</p>';
  if(done.length){h+=`<div class="row" style="justify-content:space-between;margin:16px 0 4px"><span class="s">Erledigt</span>${ed?`<button class="b" onclick="lsOp('clear')">Erledigte löschen</button>`:""}</div>`+
   done.map(i=>`<div class="li2 d"><span class="ck" onclick="${ed?`lsOp('undone','${i.id}')`:""}">✓</span><span class="tx2" onclick="${ed?`lsOp('undone','${i.id}')`:""}">${esc(i.text)}</span>${ed?`<span class="x" onclick="lsOp('remove','${i.id}')">✕</span>`:""}</div>`).join("")}
- $("#lsbody").innerHTML=h+'<p class="hint" style="margin-top:14px">Tippen = abhaken. Mehrere auf einmal mit Komma. Mit Siri: „Milch und Eier auf die Liste“. Erledigte verschwinden nach 7 Tagen von selbst.</p>'}
+ $("#lsbody").innerHTML=h+'<p class="hint" style="margin-top:14px">Tippen = abhaken. Jede Eingabe wird ein Eintrag. Mit Siri: „Milch auf die Liste“. Erledigte verschwinden nach 7 Tagen von selbst.</p>'}
 async function lsOp(op,id){const j=await aPost("/api/lists",{op,list:LS.cur,id});if(j.lists){LS.data=j.lists;renderList()}if(!j.ok)toast("⚠ "+(j.msg||"Fehler"));if(navigator.vibrate)navigator.vibrate(10)}
 async function lsAdd(){const v=$("#lsin").value.trim();if(!v)return;const j=await aPost("/api/lists",{op:"add",list:LS.cur,text:v});if(j.lists){LS.data=j.lists;$("#lsin").value="";renderList()}toast(j.ok?"✓ "+j.msg:"⚠ "+(j.msg||"Fehler"))}
 

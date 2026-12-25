@@ -87,7 +87,7 @@ def _media_keys():
     return KEYS
 
 APP = "Hauskern"
-VERSION = "8.26.0"
+VERSION = "8.26.2"
 OLD_APPS = ("Heimora", "Heimzentrale", "FritzMonitor")  # frühere Namen – Einstellungen werden übernommen
 HERE = os.path.dirname(os.path.abspath(__file__))
 
@@ -292,8 +292,15 @@ CFG_MELDUNG = []            # Hinweis nach dem Start, falls die Einstellungen ge
 
 
 def _cfg_read(path):
-    with open(path, encoding="utf-8") as f:
-        d = json.load(f)
+    for versuch in range(6):
+        try:
+            with open(path, encoding="utf-8") as f:
+                d = json.load(f)
+            break
+        except PermissionError:  # Windows: Virenscanner hält die Datei kurz fest – das ist keine kaputte Datei
+            if versuch == 5:
+                raise
+            time.sleep(0.3)
     if not isinstance(d, dict) or not d:
         raise ValueError("leer oder kein Einstellungsformat")
     return d
@@ -819,7 +826,9 @@ class App(tk.Tk):
         self.tl = self._make_timelapse()
         self.diag_results, self.diag_time, self.diag_running, self.diag_progress = [], 0.0, False, ""
         self.probe_proc, self.probe_dir, self.probe_started = None, "", 0.0
-        self.engine = Engine(self, lambda: self.cfg.get("automations", []))
+        self.engine = Engine(self, lambda: self.cfg.get("automations", []),
+                             os.path.join(_data_dir(), "automationen-zustand.json"))
+        self._auto_fp, self._wlan_t = None, 0.0
         self.pusher = Pusher(self.push_cfg, lambda ok, msg: self.results.put(("push_result", (ok, msg))))
 
         bundled = os.path.join(HERE, "assets", "app.ico")
@@ -1766,6 +1775,8 @@ class App(tk.Tk):
             g["hours"] = hours
         hours = g.get("hours", 0) if hours is None else hours
         g["off_at"] = time.time() + hours * 3600 if on and hours else 0
+        if source != "Zeit abgelaufen":
+            self._guest_try = 0
         self.save()
         self.jobs.put(("action", lambda c: c.set_wlan(idx, on), "full"))
         w = self.guest_wlan()
@@ -1797,15 +1808,38 @@ class App(tk.Tk):
     def _guest_check_timer(self):
         g = self.cfg.get("guest") or {}
         if g.get("off_at") and time.time() >= g["off_at"]:
-            g["off_at"] = 0
-            self.save()
-            w = self.guest_wlan()
-            if w and w["enabled"]:
-                try:
-                    self.set_guest(False, source="Zeit abgelaufen")
+            # Die Zeit bleibt gemerkt, bis die FRITZ!Box wirklich „aus“ meldet – war sie gerade nicht erreichbar,
+            # versucht Hauskern es jede Minute wieder.
+            ende, w = g["off_at"], self.guest_wlan()
+            versucht = getattr(self, "_guest_try", 0)
+            frisch = self._wlan_t > versucht + 2
+            if not w or not self.client or (versucht and not frisch):
+                if versucht and time.time() - versucht > 55 and self.client:
+                    self._guest_aus()
+                return
+            if not w["enabled"]:
+                g["off_at"] = 0
+                self.save()
+                if versucht:
                     self.notify("guest", "Gast-WLAN ausgeschaltet", "Die eingestellte Zeit ist abgelaufen.")
+                self._guest_try = 0
+            elif versucht:
+                self._guest_aus()
+            else:
+                try:
+                    self._guest_try = time.time()
+                    self.set_guest(False, source="Zeit abgelaufen")
+                    g["off_at"] = ende
+                    self.save()
                 except RuntimeError as e:
                     log.warning("Gast-WLAN abschalten: %s", e)
+
+    def _guest_aus(self):
+        """Noch ein Versuch (ohne neuen Logbuch-Eintrag)."""
+        idx = self.guest_index()
+        if idx:
+            self._guest_try = time.time()
+            self.jobs.put(("action", lambda c: c.set_wlan(idx, False), "full"))
 
     def _guest_tile(self):
         w = self.guest_wlan()
@@ -2337,7 +2371,11 @@ h1{{font-size:34px;margin:0 0 6px}}p{{font-size:18px;margin:4px 0;color:#444}}
         for a in alerts:
             prev = sent.get(a["event"])
             if prev and prev.get("level", 0) >= a["level"]:
-                continue  # schon gemeldet (oder nur verlängert)
+                bis = a.get("expires") or now + 12 * 3600
+                if bis > (prev.get("until") or 0) + 60:  # nur verlängert: gemeldet bleibt sie bis zum neuen Ende
+                    sent[a["event"]] = dict(prev, until=bis)
+                    changed = True
+                continue
             worse = bool(prev)
             sent[a["event"]] = {"level": a["level"], "until": a.get("expires") or now + 12 * 3600}
             changed = True
@@ -3600,7 +3638,8 @@ h1{{font-size:34px;margin:0 0 6px}}p{{font-size:18px;margin:4px 0;color:#444}}
             pw = unprotect(v or "")
             return protect_plain(pw) if pw else ""
         c["password"] = protect_plain(self.password) if self.password else plain(c.get("password"))
-        for lst, field in (("cameras", "pw"), ("calendars", "pw"), ("boxes", "pw"), ("printers", "code")):
+        for lst, field in (("cameras", "pw"), ("calendars", "pw"), ("boxes", "pw"), ("printers", "code"),
+                           ("integrations", "pw")):
             for item in c.get(lst, []):
                 if item.get(field):
                     item[field] = plain(item[field])
@@ -3612,6 +3651,10 @@ h1{{font-size:34px;margin:0 0 6px}}p{{font-size:18px;margin:4px 0;color:#444}}
             for field in ("totp", "totp_pending"):
                 if u.get(field):
                     u[field] = plain(u[field])
+        for d, field in (((c.get("backup") or {}).get("nas"), "pw"), (c.get("paperless"), "token"),
+                         (c.get("aussenkopie"), "passwort"), ((c.get("bug_target") or {}).get("telegram"), "token")):
+            if isinstance(d, dict) and d.get(field):
+                d[field] = plain(d[field])
         for k in ("satellite", "pi_host", "pi_port", "tray", "tray_hint_shown"):
             c.pop(k, None)
         c["web_enabled"] = True
@@ -3639,12 +3682,17 @@ h1{{font-size:34px;margin:0 0 6px}}p{{font-size:18px;margin:4px 0;color:#444}}
         Heimserver den Zwei-Faktor-Code des Admins braucht."""
         import urllib.request
         import urllib.error
-        body = json.dumps({"pin": pin, "code": code, "config": self.export_config()}).encode()
+        import uebernahme
+        cfg = self.export_config()
+        ids = uebernahme.ids(cfg)
+        body = json.dumps({"pin": pin, "code": code, "config": cfg}).encode()
         req = urllib.request.Request(f"http://{host}:{int(port)}/api/config", data=body,
                                      headers={"Content-Type": "application/json"})
         try:
             with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req, timeout=15) as r:
                 res = json.loads(r.read() or b"{}")
+                if res.get("ok"):
+                    self.results.put(("gesendet", ids))
                 return bool(res.get("ok")), res.get("msg", "")
         except urllib.error.HTTPError as e:
             try:
@@ -3654,6 +3702,11 @@ h1{{font-size:34px;margin:0 0 6px}}p{{font-size:18px;margin:4px 0;color:#444}}
                 return False, f"HTTP {e.code}"
         except (urllib.error.URLError, OSError) as e:
             return False, f"Heimserver nicht erreichbar ({getattr(e, 'reason', e)})"
+
+    def _on_gesendet(self, ids):
+        """Merken, welche Einträge der Heimserver von hier hat – nur die darf ein späteres Senden dort löschen."""
+        self.cfg["_gesendet"] = ids
+        self.save()
 
     def import_config(self, incoming):
         """Vom Webserver aufgerufen (Server-Thread) – Übernahme passiert im Haupt-Thread."""
@@ -3665,27 +3718,12 @@ h1{{font-size:34px;margin:0 0 6px}}p{{font-size:18px;margin:4px 0;color:#444}}
     def _on_import_config(self, payload):
         incoming, holder = payload
         try:
-            new = dict(DEFAULT_CFG)
-            new.update(incoming)
-            for k in ("web_pin", "web_sessions", "web_port"):  # Zugang des Heimservers bleibt, wie er ist
-                if k in self.cfg:
-                    new[k] = self.cfg[k]
-            new.pop("nas", None)  # NAS gehört zu den Platten DIESES Rechners – nie vom PC überschreiben
-            _m = dict(self.cfg.get("_mod") or {})  # Zeitstempel des Abgleichs: je Bereich der jüngere
-            for _k, _v in (incoming.get("_mod") or {}).items():
-                try:
-                    _m[_k] = max(float(_v), float(_m.get(_k) or 0))
-                except (TypeError, ValueError):
-                    pass
-            new["_mod"] = _m
+            import uebernahme
+            new, behalten = uebernahme.zusammenfuehren(self.cfg, incoming, DEFAULT_CFG)
+            extra = (f". {behalten} nur am Heimserver angelegte Einträge bleiben erhalten" if behalten > 1 else
+                     ". Ein nur am Heimserver angelegter Eintrag bleibt erhalten" if behalten else "")
             import lists as _LS  # Listen entstehen auch am Handy: zusammenführen, nie ersetzen
             new["lists"] = _LS.merge(self.cfg.get("lists"), incoming.get("lists"))
-            # Sicherung ebenso: Ziele wie /mnt/intenso gibt es nur auf dem Server (Fehler bis 8.19.1:
-            # „Einstellungen senden“ überschrieb sie mit den Windows-Pfaden des PCs)
-            if self.cfg.get("backup") is not None:
-                new["backup"] = self.cfg["backup"]
-            if self.cfg.get("nas"):
-                new["nas"] = self.cfg["nas"]
             if not incoming.get("web_users") and self.cfg.get("web_users"):
                 new["web_users"] = self.cfg["web_users"]  # PC ohne Nutzerliste (ältere Version) → Pi behält seine
             else:
@@ -3698,6 +3736,14 @@ h1{{font-size:34px;margin:0 0 6px}}p{{font-size:18px;margin:4px 0;color:#444}}
                         u["look"] = looks_here[u["id"]]
                     if u.get("id") in order_here:
                         u["order"] = order_here[u["id"]]
+                hier = {u.get("id"): u for u in self.cfg.get("web_users") or []}
+                for u in new["web_users"]:
+                    if not u.get("siri") and hier.get(u.get("id"), {}).get("siri"):
+                        u["siri"] = hier[u["id"]]["siri"]  # am Handy eingerichteter Siri-Kurzbefehl läuft weiter
+                bekannt = (incoming.get("_gesendet") or {}).get("web_users")
+                if isinstance(bekannt, list):  # am Handy angelegte Nutzer bleiben, am PC gelöschte verschwinden
+                    da = {u.get("id") for u in new["web_users"]}
+                    new["web_users"] += [u for i, u in hier.items() if i not in da and str(i) not in bekannt]
             import users as _u
             _u.migrate(new)
             new["web_enabled"] = True
@@ -3706,11 +3752,11 @@ h1{{font-size:34px;margin:0 0 6px}}p{{font-size:18px;margin:4px 0;color:#444}}
             self.log("App", APP, "Einstellungen vom PC übernommen – starte neu")
             log.info("Einstellungen vom PC übernommen, Neustart")
             applog.neustart_grund("Einstellungen vom PC übernommen")
-            holder["res"] = (True, "Übernommen – Hauskern auf dem Heimserver startet neu (ca. 15 Sekunden)")
+            holder["res"] = (True, "Übernommen – Hauskern auf dem Heimserver startet neu (ca. 15 Sekunden)" + extra)
             if HEADLESS:
                 self.after(800, lambda: os._exit(0))  # systemd startet den Dienst sofort neu
             else:
-                holder["res"] = (True, "Übernommen – bitte Hauskern auf dem Heimserver neu starten")
+                holder["res"] = (True, "Übernommen – bitte Hauskern auf dem Heimserver neu starten" + extra)
         except Exception as e:
             log.exception("Einstellungen übernehmen")
             holder["res"] = (False, str(e))
@@ -4287,7 +4333,7 @@ h1{{font-size:34px;margin:0 0 6px}}p{{font-size:18px;margin:4px 0;color:#444}}
             key = body.get("list") if body.get("list") in ls else "einkauf"
             lst, op, who = ls[key], body.get("op"), (user or {}).get("name", "")
             if op == "add":
-                new, dup = LS.add(lst, LS.split_items(str(body.get("text", ""))[:300]), who)
+                new, dup = LS.add(lst, LS.one_item(str(body.get("text", ""))[:300]), who)
                 if not new and not dup:
                     return False, "Bitte etwas eintippen"
                 msg = (f"„{', '.join(new)}“ eingetragen" if new else "") + (
@@ -4967,6 +5013,8 @@ h1{{font-size:34px;margin:0 0 6px}}p{{font-size:18px;margin:4px 0;color:#444}}
         import filament as FL
         if not self.spools():
             return
+        if self.cfg.get("satellite"):
+            return  # der Heimserver bucht ab, der neue Stand kommt über den Abgleich – sonst doppelt
         row = self.store.print_row(pid)
         fils = json.loads(row[9]) if row and row[9] else []
         if not fils:
@@ -6438,6 +6486,8 @@ h1{{font-size:34px;margin:0 0 6px}}p{{font-size:18px;margin:4px 0;color:#444}}
         tile = self.dash.tiles.get(key)
         if kind == "dect" and tile:
             d = tile.model["dev"]
+            if not d.get("present", True):
+                return False, f"{d['name']} ist gerade nicht erreichbar"
             if action == "toggle":
                 self.tile_action(key, "toggle", tile.model)
                 self.log("Gerät", d["name"], "über das Handy geschaltet")
@@ -6445,7 +6495,7 @@ h1{{font-size:34px;margin:0 0 6px}}p{{font-size:18px;margin:4px 0;color:#444}}
             if action == "level" and d.get("level") is not None:
                 pct = max(0, min(100, int(float(b.get("value", 50)))))
                 d["level"] = pct
-                self.jobs.put(("action", lambda c, dev=dict(d): c.set_level(dev, pct) if pct else c.set_switch(dev, False)))
+                self._ausfuehren(lambda c, dev=dict(d): c.set_level(dev, pct) if pct else c.set_switch(dev, False), d["name"])
                 return True, f"{d['name']}: {pct} %"
             if action == "key" and d.get("media"):
                 k = str(b.get("k", ""))
@@ -6461,7 +6511,7 @@ h1{{font-size:34px;margin:0 0 6px}}p{{font-size:18px;margin:4px 0;color:#444}}
                 self.dash.pending_temp[d["ain"]] = val
                 tile.redraw()
                 ain = d["ain"]
-                self.jobs.put(("action", lambda c: c.set_thermostat(ain, val)))
+                self._ausfuehren(lambda c: c.set_thermostat(ain, val), d["name"])
                 return True, f"Soll {fnum(val)} °C"
         if kind == "scene":
             rule = next((r for r in self.cfg.get("automations", []) if r["id"] == ident), None)
@@ -6699,7 +6749,8 @@ h1{{font-size:34px;margin:0 0 6px}}p{{font-size:18px;margin:4px 0;color:#444}}
         if not e:
             return {"main": None, "sub": None, "onvif": None, "error": "unbekannte Kamera"}
         c, pw = e["cfg"], self._cam_pw(e["cfg"])
-        res = {"onvif": None, "main": None, "sub": None, "error": ""}
+        e["connecting"] = True
+        res = {"onvif": None, "main": None, "sub": None, "error": "", "onvif_err": ""}
         manual = c.get("rtsp", "").strip()
         if manual and "@" not in manual and c.get("user"):
             manual = with_credentials(manual, c.get("user"), pw)
@@ -6713,8 +6764,10 @@ h1{{font-size:34px;margin:0 0 6px}}p{{font-size:18px;margin:4px 0;color:#444}}
                     res["presets"] = []
                 res["main"] = manual or cam.stream_url(False)
                 res["sub"] = manual or cam.stream_url(True)
-            except OnvifError as ex:
-                res["error"] = str(ex)
+            except Exception as ex:  # noqa: BLE001 – auch Unerwartetes: später wird es noch einmal versucht
+                if not isinstance(ex, OnvifError):
+                    log.warning("Kamera %s: %s: %s", c.get("name"), type(ex).__name__, ex)
+                res["error"] = res["onvif_err"] = str(ex) or type(ex).__name__
         if not res["main"] and manual:
             res["main"] = res["sub"] = manual
             res["error"] = ""
@@ -6734,8 +6787,41 @@ h1{{font-size:34px;margin:0 0 6px}}p{{font-size:18px;margin:4px 0;color:#444}}
         e = self.camobjs.get(cid)
         if not e:
             return
+        e["connecting"] = False
+        if e.get("onvif") and not res["onvif"]:
+            return  # steht schon – ein späterer Fehlversuch ändert daran nichts
         e.update(onvif=res["onvif"], main=res["main"], sub=res["sub"], presets=res.get("presets", []))
-        name = e["cfg"]["name"]
+        name, now = e["cfg"]["name"], time.time()
+        fehl = res.get("onvif_err", "")
+        if fehl:  # Kamera (noch) aus: dranbleiben – bei falschem Passwort selten, sonst sperrt die Kamera uns aus
+            wait = 1800 if "Anmeldung" in fehl else min(600, e.get("retry_wait", 30) * 2)
+            e.update(retry_wait=wait, retry_at=now + wait)
+        else:
+            e.update(retry_wait=30, retry_at=None)
+        if fehl and res["main"] and not e["cfg"].get("rtsp"):  # Tapo: Adresse des Livebilds ist bekannt, die Kamera antwortet aber nicht
+            if e["status"] != "● Live":
+                e["status"] = "antwortet noch nicht"
+            if e.get("gemeldet") != fehl:
+                e["gemeldet"] = fehl
+                self.log("Kamera", name, f"⚠ {fehl} – Hauskern versucht es weiter")
+        elif fehl and e.get("gemeldet") == fehl:
+            e["status"] = "⚠ " + fehl
+        else:
+            e["gemeldet"] = fehl
+            self._cam_gemeldet(e, res, name)
+        self._cam_motion(cid, e, res, name)
+        self._cam_tile(cid)
+        self.dash.commit()
+        self.tab_cameras.refresh()
+
+    def _cam_retry(self, now):
+        """Kameras, die beim Start aus waren, nachträglich verbinden (Steuerung, Positionen, Bewegungsmeldung)."""
+        for cid, e in list(self.camobjs.items()):
+            if e.get("retry_at") and now >= e["retry_at"] and not e.get("connecting") and not e.get("onvif"):
+                e["retry_at"], e["connecting"] = now + 600, True
+                threading.Thread(target=self._cam_connect, args=(cid,), daemon=True, name="Kamera verbinden").start()
+
+    def _cam_motion(self, cid, e, res, name):
         mo = e["cfg"].get("motion") or {}
         if mo.get("enabled") and cid not in self.watchers and (res["main"] or res["onvif"]):
             self.watchers[cid] = MotionWatcher(
@@ -6744,6 +6830,9 @@ h1{{font-size:34px;margin:0 0 6px}}p{{font-size:18px;margin:4px 0;color:#444}}
                 on_change=lambda c, on, src: self.results.put(("motion", (c, on, src))),
                 log=log.info).start()
             self.motion[cid] = False
+
+    def _cam_gemeldet(self, e, res, name):
+        """Stand der Verbindung anzeigen und ins Logbuch schreiben."""
         if res["main"]:
             e["status"] = "verbunden"
             info = res["onvif"].info if res["onvif"] else {}
@@ -6754,8 +6843,6 @@ h1{{font-size:34px;margin:0 0 6px}}p{{font-size:18px;margin:4px 0;color:#444}}
             self.log("Kamera", name, e["status"])
             log.warning("Kamera %s (%s:%s, %s): %s", name, e["cfg"].get("host"), e["cfg"].get("port"),
                         e["cfg"].get("brand", "?"), res["error"])
-        self._cam_tile(cid)
-        self.tab_cameras.refresh()
 
     def _on_motion(self, payload):
         cid, on, src = payload
@@ -6804,6 +6891,7 @@ h1{{font-size:34px;margin:0 0 6px}}p{{font-size:18px;margin:4px 0;color:#444}}
 
     def _cam_tick_inner(self):
         self._live_reap()
+        self._cam_retry(time.time())
         visible = (self.state() != "withdrawn" and self.page in ("home", "cameras")) or \
             time.time() - self._web_cam_demand < 20
         have_ff = bool(find_ffmpeg()) if self.camobjs else False
@@ -6978,6 +7066,8 @@ h1{{font-size:34px;margin:0 0 6px}}p{{font-size:18px;margin:4px 0;color:#444}}
         try:
             if not self.cfg.get("satellite"):
                 self.engine.tick()
+                if self.engine._offen and (self.data.get("smart") or time.time() - self._t0 > 180):
+                    self.engine.fortsetzen()  # vor dem Neustart angefangene Abläufe
         except Exception as e:  # noqa: BLE001
             self._automation_fehler("Automationen (Zeitpläne)", e)
         if not self.stop.is_set():
@@ -6986,26 +7076,71 @@ h1{{font-size:34px;margin:0 0 6px}}p{{font-size:18px;margin:4px 0;color:#444}}
     def _dev(self, ain):
         return next((d for d in self.data["smart"] if d["ain"] == ain), None)
 
+    def _ausfuehren(self, fn, was, full=False, nochmal=True):
+        """Schaltbefehl an den Hintergrund-Arbeiter geben. Klappt er nicht, folgt ein zweiter Versuch (nicht beim
+        Umschalten – das könnte doppelt wirken), danach steht der Fehler im Logbuch.
+        Abläufe und Erweiterungen warten auf das Ergebnis, die Oberfläche nicht."""
+        import providers as _prov
+        warten = threading.current_thread() not in (threading.main_thread(), getattr(self, "_mc_thread", None))
+        ev, err = threading.Event(), []
+
+        def job(c):
+            for i in range(2 if nochmal else 1):
+                try:
+                    fn(c)
+                    err.clear()
+                    break
+                except (FritzError, _prov.ProviderError, OSError) as e:
+                    err[:] = [e]
+                    if i == 0 and nochmal:
+                        time.sleep(2)
+                except Exception as e:  # noqa: BLE001
+                    err[:] = [e]
+                    break
+            ev.set()
+            if err:
+                if not warten:
+                    self.results.put(("aktion_fehler", (was, str(err[0]))))
+                raise err[0]
+        self.jobs.put(("action", job, "full") if full else ("action", job))
+        if warten:
+            if not ev.wait(40):
+                raise RuntimeError(f"{was}: keine Antwort")
+            if err:
+                raise RuntimeError(f"{was}: {err[0]}")
+
+    def _on_aktion_fehler(self, payload):
+        was, text = payload
+        self.log("Gerät", was, f"⚠ hat nicht geklappt: {text}")
+        self._on_error(f"{was}: {text}")
+
+    def _geraet_da(self, ain, fehlt="Gerät nicht gefunden"):
+        """Gerät für einen Ablauf holen. Ist es gerade kurz weg, wartet der Ablauf bis zu einer Minute darauf."""
+        ende = time.time() + (60 if threading.current_thread().name == "Automation" else 0)
+        while True:
+            d = self._dev(ain)
+            if d and d.get("present", True):
+                return d
+            if time.time() >= ende or self.stop.is_set():
+                raise RuntimeError(f"{d['name']} ist nicht erreichbar" if d else fehlt)
+            time.sleep(2)
+
     def run_action(self, a):
         """Wird aus dem Automations-Thread aufgerufen."""
         typ = a.get("type")
         names = self.entity_names()
         if typ == "switch":
-            d = self._dev(a.get("ain"))
-            if not d:
-                raise RuntimeError("Gerät nicht gefunden")
+            d = self._geraet_da(a.get("ain"))
             mode = a.get("mode", "toggle")
             if mode == "toggle":
-                self.jobs.put(("action", lambda c, d=dict(d): c.toggle(d)))
+                self._ausfuehren(lambda c, d=dict(d): c.toggle(d), d["name"], nochmal=False)
             else:
-                self.jobs.put(("action", lambda c, d=dict(d), on=(mode == "on"): c.set_switch(d, on)))
+                self._ausfuehren(lambda c, d=dict(d), on=(mode == "on"): c.set_switch(d, on), d["name"])
             return f"{d['name']} {dict(on='an', off='aus', toggle='umgeschaltet')[mode]}"
         if typ == "level":
-            d = self._dev(a.get("ain"))
-            if not d:
-                raise RuntimeError("Lampe nicht gefunden")
+            d = self._geraet_da(a.get("ain"), "Lampe nicht gefunden")
             pct = max(0, min(100, int(float(a.get("value", 50)))))
-            self.jobs.put(("action", lambda c, d=dict(d), pct=pct: c.set_level(d, pct) if pct else c.set_switch(d, False)))
+            self._ausfuehren(lambda c, d=dict(d), pct=pct: c.set_level(d, pct) if pct else c.set_switch(d, False), d["name"])
             return f"{d['name']} auf {pct} %"
         if typ == "media":
             d = self._dev(a.get("ain"))
@@ -7015,12 +7150,14 @@ h1{{font-size:34px;margin:0 0 6px}}p{{font-size:18px;margin:4px 0;color:#444}}
             val = M_channel(a.get("value")) if k == "channel" else None
             if k == "channel" and not val:
                 raise RuntimeError("Keine Sendernummer angegeben")
-            self.jobs.put(("action", lambda c, d=dict(d), k=k, v=val: c.press(d, k, v)))
+            self._ausfuehren(lambda c, d=dict(d), k=k, v=val: c.press(d, k, v), d["name"], nochmal=False)
             return f"{d['name']}: " + (f"Sender {val}" if val else _media_keys().get(k, k))
         if typ == "thermostat":
-            ain, val = a.get("ain"), float(a.get("value", 20))
-            self.jobs.put(("action", lambda c: c.set_thermostat(ain, val)))
-            return f"{names.get(ain, ain)} auf {fnum(val)} °C"
+            ain, val = a.get("ain"), a.get("value", 20)
+            val = val if val in ("aus", "an") else float(val)
+            self._geraet_da(ain)
+            self._ausfuehren(lambda c: c.set_thermostat(ain, val), names.get(ain, ain))
+            return f"{names.get(ain, ain)} " + (val if isinstance(val, str) else f"auf {fnum(val)} °C")
         if typ == "wlan":
             raw, on = a.get("index", 1), a.get("mode") == "on"
             if isinstance(raw, str) and ":" in raw:
@@ -7029,10 +7166,10 @@ h1{{font-size:34px;margin:0 0 6px}}p{{font-size:18px;margin:4px 0;color:#444}}
                 if not cl:
                     raise RuntimeError("zweite FRITZ!Box nicht verbunden")
                 idx = int(idx)
-                self.jobs.put(("action", lambda c: cl.set_wlan(idx, on), "full"))
+                self._ausfuehren(lambda c: cl.set_wlan(idx, on), "WLAN", full=True)
             else:
                 idx = int(raw)
-                self.jobs.put(("action", lambda c: c.set_wlan(idx, on), "full"))
+                self._ausfuehren(lambda c: c.set_wlan(idx, on), "WLAN", full=True)
             return f"WLAN {names.get(raw, raw)} {'an' if on else 'aus'}"
         if typ == "notify":
             self.tray.notify(APP, a.get("text", ""))
@@ -7086,8 +7223,15 @@ h1{{font-size:34px;margin:0 0 6px}}p{{font-size:18px;margin:4px 0;color:#444}}
         return ""
 
     def automations_changed(self, save=True):
+        fp = {r["id"]: json.dumps({k: v for k, v in r.items() if k != "geaendert"}, sort_keys=True, default=str)
+              for r in self.cfg.get("automations", [])}
         if save:
+            for r in self.cfg.get("automations", []):
+                if self._auto_fp is not None and self._auto_fp.get(r["id"]) != fp[r["id"]]:
+                    r["geaendert"] = time.time()  # „Einstellungen senden“: die jüngere Fassung gewinnt
+                    self.engine.vergessen(r["id"])
             self.save()
+        self._auto_fp = fp
         keys = []
         for r in self.cfg.get("automations", []):
             if r.get("trigger", {}).get("type") == "manual" and r.get("enabled", True):
@@ -7913,6 +8057,8 @@ h1{{font-size:34px;margin:0 0 6px}}p{{font-size:18px;margin:4px 0;color:#444}}
                 w.setdefault("box_name", main)
             wl = wl + [w for w in self.data["wlan"] if w.get("box", "main") != "main"]
         self.data["wlan"] = wl
+        if rebuild:
+            self._wlan_t = time.time()  # frischer Stand der Haupt-Box
         rows = []
         for x in wl:
             st = "aktiv" if x["enabled"] else "aus"
@@ -8318,7 +8464,7 @@ h1{{font-size:34px;margin:0 0 6px}}p{{font-size:18px;margin:4px 0;color:#444}}
                     if d[f] is not None:
                         d[f] = not d[f]
                 self.dash.tiles[key].redraw()
-                self.jobs.put(("action", lambda c, dev=dict(d): c.toggle(dev)))
+                self._ausfuehren(lambda c, dev=dict(d): c.toggle(dev), d["name"], nochmal=False)
             elif action in ("mplay", "mpause", "mvolup", "mvoldown") and d.get("media"):
                 k = {"mplay": "play", "mpause": "pause", "mvolup": "vol_up", "mvoldown": "vol_down"}[action]
                 self.jobs.put(("action", lambda c, dev=dict(d), k=k: c.press(dev, k)))

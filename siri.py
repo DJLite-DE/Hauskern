@@ -24,6 +24,8 @@ FILLER = {"der", "die", "das", "den", "dem", "im", "in", "ist", "es", "bitte", "
 GENERIC = {"heizung", "heizkörper", "heizkoerper", "thermostat", "steckdose", "lampe", "licht", "schalter", "sensor",
            "regler", "gerät", "geraet"}
 
+LISTE = re.compile(r"(liste|einkauf|aufgabe|gekauft|erledigt|abgehakt|brauchen wir|to ?do)")
+
 HELP = ("Ich kann zum Beispiel: Schreibtisch aus, Wohnzimmer auf 21 Grad, wie weit ist der Drucker, "
         "wer ist zu Hause, wer hat angerufen, Milch auf die Liste, wie warm ist es im Bad, starte Feierabend, Gast WLAN an, Stromverbrauch, Batterien, "
         "Filament, Urlaubsmodus an, ist die Waschmaschine fertig, Sky Pause, Fernseher leiser oder Sky auf Sender 102.")
@@ -84,13 +86,37 @@ def find_target(text, targets):
 
 
 def number(text):
-    m = re.search(r"(\d{1,2}(?:[.,]\d)?)\s*(?:grad|°)?", text)
+    m = re.search(r"(?<![\d.,])(\d{1,3}(?:[.,]\d+)?)(?![\d])", text)
     if not m:
         return None
     try:
         return float(m.group(1).replace(",", "."))
     except ValueError:
         return None
+
+
+SPAETER = re.compile(r"\b(?:in|nach)\s+(?:\w+\s+){1,3}(?:minuten?|min|stunden?|std|sekunden?)\b|"
+                     r"\bum\s+(?:halb|viertel)\b|\bum\s+\w+(?:\s+\d+)?\s+uhr\b|\bum\s+\d{1,2}[ .]\d{2}\b|"
+                     r"\bum\s+\d{1,2}\s+(?:an|aus|ein)\b|\b(?:später|spaeter|nachher|morgen|übermorgen|uebermorgen)\b")
+UM_WERT = re.compile(r"\bum\s+\d+(?:[.,]\d+)?\s*(?:grad|prozent)\b")
+NICHT = re.compile(r"\b(?:nicht|kein|keine|keinen|nie|niemals)\b")
+
+
+def bremse(t, will_schalten, namen=()):
+    """„… in 10 Minuten aus“ oder „… nicht aus“ darf nie sofort schalten. → Antwort oder None"""
+    if not will_schalten:
+        return None
+    for n in sorted((norm(n) for n in namen), key=len, reverse=True):  # die Szene „Guten Morgen“ ist kein „später“
+        if n:
+            t = re.sub(rf"\b{re.escape(n)}\b", " ", t)
+    if UM_WERT.search(t):
+        return "Bitte sag mir den genauen Wert, zum Beispiel: auf 21 Grad. Ich habe nichts geändert."
+    if NICHT.search(t):
+        return "Okay, ich habe nichts geschaltet."
+    if SPAETER.search(t):
+        return ("Später schalten kann ich per Sprache noch nicht, ich habe nichts geändert. "
+                "Dafür kannst du in Hauskern eine Automation anlegen.")
+    return None
 
 
 def media_intent(t, question=False):
@@ -173,6 +199,12 @@ def handle(app, user, text, can):
     def dname(d):
         return names.get(d["ain"]) or d["name"]
 
+    if not LISTE.search(t):
+        halt = bremse(t, has_on or has_off or (not question and number(t) is not None),
+                      [r.get("name", "") for r in app.cfg.get("automations", [])] + [dname(d) for d in smart])
+        if halt:
+            return halt
+
     # --- Gast-WLAN ---
     if re.search(r"\bgast", t) and re.search(r"\b(wlan|w lan|netz|wifi)\b", t):
         if has_on or has_off:
@@ -214,7 +246,9 @@ def handle(app, user, text, can):
         return "Der Urlaubsmodus ist " + VA.describe(c) + (" Uhr." if VA.until_ts(c) else ".")
 
     # --- Waschmaschine & Co. ---
-    if hasattr(app, "appliances") and re.search(r"(wasch|wäsche|waesche|trockner|spül|spuel|geschirr|fertig|läuft)", t):
+    schalten = (has_on or has_off) and find_target(t, [(dname(d), d) for d in smart if d.get("switch") is not None
+                                                      or d.get("simpleonoff") is not None])[0]
+    if not schalten and hasattr(app, "appliances") and re.search(r"(wasch|wäsche|waesche|trockner|spül|spuel|geschirr|fertig|läuft)", t):
         import appliances as AP
         hits = []
         for a in app.appliances():
@@ -237,7 +271,7 @@ def handle(app, user, text, can):
             return ". ".join(out) + "."
 
     # --- Einkaufsliste & Aufgaben ---
-    if re.search(r"(liste|einkauf|aufgabe|gekauft|erledigt|abgehakt|brauchen wir|to ?do)", t) and "anruf" not in t:
+    if LISTE.search(t) and "anruf" not in t:
         import lists as LS
         if can("lists", 1):
             ans = LS.siri(app.cfg, raw, user.get("name", ""), can("lists", 2))
@@ -427,10 +461,12 @@ def handle(app, user, text, can):
                 if not dev.get("present", True):
                     return f"{dname(dev)} ist gerade nicht erreichbar."
                 if has_off and val is None:
-                    app.jobs.put(("action", lambda c, a=dev["ain"]: c.set_thermostat(a, "aus")))  # Wort, keine Zahl
+                    app.run_action({"type": "thermostat", "ain": dev["ain"], "value": "aus"})  # Wort, keine Zahl
                     app.log("Sprache", dname(dev), "Heizung aus (Siri)")
                     return f"{dname(dev)} ist aus."
-                val = 21.0 if val is None else max(8.0, min(28.0, round(val * 2) / 2))
+                if val is not None and not 8 <= val <= 28:
+                    return "Bei der Heizung gehen 8 bis 28 Grad. Ich habe nichts geändert."
+                val = 21.0 if val is None else round(val * 2) / 2
                 app.run_action({"type": "thermostat", "ain": dev["ain"], "value": val})
                 app.log("Sprache", dname(dev), f"auf {speak_num(val)} °C (Siri)")
                 return f"{dname(dev)} auf {speak_num(val)} Grad."

@@ -56,6 +56,9 @@ STATE_TEXT = {
 }
 
 
+STUMM_S = 100  # so lange ohne jedes Lebenszeichen gilt der Drucker als weg (angeklopft wird alle 30 s)
+
+
 class BambuPrinter:
     def __init__(self, name, ip, serial, code, on_update):
         self.name, self.ip, self.serial, self.code = name, ip, serial.strip(), code.strip()
@@ -64,6 +67,7 @@ class BambuPrinter:
         self.connected = False
         self.error = ""
         self._sock = None
+        self._rx, self._last_rx = bytearray(), 0.0
         self._lock = threading.Lock()
         self._stop = threading.Event()
         self._thread = None
@@ -123,25 +127,37 @@ class BambuPrinter:
                 raise ConnectionError("nicht verbunden")
             self._sock.sendall(data)
 
-    def _recv_exact(self, n):
-        buf = b""
-        while len(buf) < n:
-            chunk = self._sock.recv(n - len(buf))
+    def _read_packet(self):
+        """Ein Paket lesen. Kommt es nur halb an (Zeitüberschreitung), bleibt der Anfang in self._rx liegen und das
+        nächste Lesen macht dort weiter – sonst geriete der Datenstrom aus dem Takt."""
+        while True:
+            pkt = self._take_packet()
+            if pkt:
+                return pkt
+            chunk = self._sock.recv(65536)
             if not chunk:
                 raise ConnectionError("Verbindung geschlossen")
-            buf += chunk
-        return buf
+            self._rx += chunk
+            self._last_rx = time.time()
 
-    def _read_packet(self):
-        head = self._recv_exact(1)[0]
-        mult, length = 1, 0
+    def _take_packet(self):
+        mult, length, i = 1, 0, 1
         while True:
-            b = self._recv_exact(1)[0]
+            if len(self._rx) <= i:
+                return None
+            b = self._rx[i]
+            i += 1
             length += (b & 0x7F) * mult
             if not b & 0x80:
                 break
             mult *= 128
-        return head, (self._recv_exact(length) if length else b"")
+            if i > 4:
+                raise ConnectionError("kaputtes Paket")
+        if len(self._rx) < i + length:
+            return None
+        head, body = self._rx[0], bytes(self._rx[i:i + length])
+        del self._rx[:i + length]
+        return head, body
 
     def _session(self):
         ctx = ssl.create_default_context()
@@ -152,6 +168,7 @@ class BambuPrinter:
         cid = f"homeapp-{int(time.time()) % 100000}"
         var = _s("MQTT") + bytes([4, 0xC2]) + struct.pack("!H", 60)
         payload = _s(cid) + _s("bblp") + _s(self.code)
+        self._rx, self._last_rx = bytearray(), time.time()
         self._send(bytes([0x10]) + _remlen(len(var) + len(payload)) + var + payload)
         head, body = self._read_packet()
         if head >> 4 != 2 or len(body) < 2 or body[1] != 0:
@@ -170,6 +187,8 @@ class BambuPrinter:
             except (socket.timeout, TimeoutError):
                 head = None
             now = time.time()
+            if now - self._last_rx > STUMM_S:  # trotz Anklopfen nichts mehr gehört: Drucker ist aus oder weg
+                raise TimeoutError("Drucker antwortet nicht mehr")
             if now - last_ping > 30:
                 self._send(b"\xC0\x00")  # PINGREQ
                 last_ping = now
