@@ -2,6 +2,15 @@
 
 # Hauskern – dein Zuhause, lokal, an einem Ort
 
+## Neu in Version 8.27.0: Start-Bericht – der Heimserver meldet sich zurück 🚀
+
+- **Nach jedem Hochfahren kommt eine Nachricht aufs Handy:** Hauskern wartet ein paar Minuten und prüft dann Festplatten (eingebunden und beschreibbar), Immich und Freigaben, Speicherplatz, Sicherungen, Tailscale, Router und Internet, Kameras und den eigenen Verlauf.
+- **Mit Grund und Dauer:** Der Bericht sagt, ob der Server ordentlich heruntergefahren wurde oder ob der Strom weg war (oder er abgestürzt ist) – und wie lange er aus war.
+- Klemmt etwas, prüft Hauskern bis zu 10 Minuten lang nach, bevor es sich meldet. Ein ausgeschalteter Drucker zählt nicht als Problem.
+- In der Push-Ruhezeit wartet ein guter Bericht bis zum Morgen, Probleme kommen sofort.
+- Nach Updates oder einem Neustart von Hauskern selbst kommt kein Bericht.
+- **Einstellen und ausprobieren:** am Handy unter ⚙ → 🩺 Dienste-Wächter (immer, nur bei Problemen, nie) mit Test-Knopf. Dort steht auch der letzte Bericht.
+
 ## Neu in Version 8.26.2: Großer Fehler-Rundgang 🔍🛠
 
 **🔄 „Einstellungen an den Heimserver senden“**

@@ -27,7 +27,7 @@ ADMIN_SECTIONS = [
     ("push", "🔔 Push-Nachrichten", "ntfy, Pushover, Telegram"),
     ("power", "⚡ Strompreis & Warnungen", "Arbeitspreis, Budget, Hauszähler"),
     ("alltag", "☀️ Alltag & Hausgeist", "Morgen-Briefing, Müll-Erinnerung, Tagesgeschichte"),
-    ("waechter", "🩺 Dienste-Wächter", "Meldet, wenn Immich, Freigaben oder Sicherungen klemmen"),
+    ("waechter", "🩺 Dienste-Wächter", "Meldet Probleme und wie der Server hochgefahren ist"),
     ("paperless", "🧾 Paperless (Dokumente)", "Kachel, Suche und Push für neue Dokumente"),
     ("weather", "🌦 Wetter", "Ort automatisch oder fest"),
     ("voice", "🎙 Alexa & Google Home", "Was die Sprachassistenten sehen dürfen"),
@@ -1684,14 +1684,28 @@ def get_waechter(app, ident):
     res = getattr(app, "waechter_res", None) or []
     st = "\n".join(f"{'✅' if r['ok'] else '⚠️'} {r['name']} · {r['info']}" for r in res) or \
         "Noch keine Prüfung (läuft alle 5 Minuten auf dem Heimserver)."
+    import startbericht as SB
+    b = (getattr(app, "_start_zettel", None) or {}).get("bericht")
+    if b:
+        st += f"\n\nLetzter Start-Bericht ({time.strftime('%d.%m. %H:%M', time.localtime(b['ts']))}):\n{b['titel']}\n{b['text']}"
     fields = [F("on", "Dienste überwachen und bei Problemen melden", "bool"),
+              F("start", "Start-Bericht aufs Handy", "choice", SB.MODI,
+                hint="Fährt der Heimserver hoch, prüft Hauskern nach ein paar Minuten Platten, Dienste, Internet und Kameras"),
               F("eigene", "Weitere Dienste (eine Zeile je Dienst: Name = Adresse)", "longtext",
                 hint="z. B. Paperless = http://127.0.0.1:8000 – Immich und Paperless erkennt Hauskern von selbst")]
-    return _form(fields, {"on": c.get("enabled", True), "eigene": eig}, hint=st, title="Dienste-Wächter")
+    return _form(fields, {"on": c.get("enabled", True), "eigene": eig, "start": c.get("startbericht", "immer")}, hint=st,
+                 buttons=[{"op": "test", "label": "🚀 Start-Bericht jetzt testen"}], title="Dienste-Wächter")
 
 
 def post_waechter(app, op, ident, vals, user):
     c = app.cfg.setdefault("waechter", {})
+    if op == "test":
+        if not app.headless:
+            raise Bad("Den Start-Bericht gibt es nur auf dem Heimserver")
+        if not (app.cfg.get("push") or {}).get("enabled"):
+            raise Bad("Bitte zuerst Push-Nachrichten einschalten")
+        app._start_pruefen(test=True)
+        return True, "Prüfung läuft – der Bericht kommt gleich als Nachricht", {}
     eig = []
     for ln in str(vals.get("eigene") or "").splitlines():
         if "=" not in ln:
@@ -1702,6 +1716,8 @@ def post_waechter(app, op, ident, vals, user):
         eig.append({"name": n[:40], "url": u[:200]})
     c["enabled"] = bool(vals.get("on"))
     c["eigene"] = eig[:20]
+    if vals.get("start") in ("immer", "probleme", "aus"):
+        c["startbericht"] = vals["start"]
     app.save()
     return True, "Gespeichert", {}
 

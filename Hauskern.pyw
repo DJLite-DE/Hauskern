@@ -87,7 +87,7 @@ def _media_keys():
     return KEYS
 
 APP = "Hauskern"
-VERSION = "8.26.2"
+VERSION = "8.27.0"
 OLD_APPS = ("Heimora", "Heimzentrale", "FritzMonitor")  # frühere Namen – Einstellungen werden übernommen
 HERE = os.path.dirname(os.path.abspath(__file__))
 
@@ -886,6 +886,8 @@ class App(tk.Tk):
         self.after(20000, lambda: self._health_tick(force=True))
         if os.name != "nt" and "--demo" not in sys.argv:
             self.after(45000, self._waechter_tick)
+            if HEADLESS and not PROBE:
+                self._start_beginnen()
             self.after(30000, self._usv_tick)
             self.after(120000, self._kopie_tick)
         self.after(70000, self._alltag_tick)
@@ -6083,6 +6085,8 @@ h1{{font-size:34px;margin:0 0 6px}}p{{font-size:18px;margin:4px 0;color:#444}}
     def _on_waechter(self, res):
         import waechter
         self.waechter_res = res
+        if self._start_laeuft:
+            return  # gleich kommt der Start-Bericht – sonst gäbe es dieselbe Meldung zweimal
         zustand = getattr(self, "_waechter_zustand", None)
         if zustand is None:
             zustand = self._waechter_zustand = {}
@@ -6093,6 +6097,107 @@ h1{{font-size:34px;margin:0 0 6px}}p{{font-size:18px;margin:4px 0;color:#444}}
             else:
                 self.notify("health", f"{r['icon']} {r['name']} läuft wieder",
                             f"nach {max(1, int(dauer / 60))} Minuten")
+
+    # ---------------- Start-Bericht (Heimserver nach dem Hochfahren) ----------------
+    _start_laeuft, _start_zettel, _start_beob, _inet_online, _start_dienste = False, None, None, None, None
+
+    def _start_beginnen(self):
+        """Merkzettel lesen: War der Rechner aus? Dann in ein paar Minuten prüfen und Bescheid geben."""
+        import startbericht as SB
+        try:
+            self._start_zettel = SB.beginnen(_data_dir())
+            self._start_beob = SB.beobachter(_data_dir())
+        except Exception:  # noqa: BLE001 – der Bericht ist Beiwerk und darf den Start nie stören
+            log.exception("Start-Bericht vorbereiten")
+            return
+        self.after(60000, self._start_lebt)
+        if self._start_zettel.get("offen"):
+            self._start_laeuft, self._start_t = True, time.time()
+            self.after(SB.ERSTE_S * 1000, self._start_pruefen)
+
+    def _start_lebt(self):
+        if self.stop.is_set():
+            return
+        self.after(60000, self._start_lebt)
+        import startbericht as SB
+        try:
+            self._start_zettel["lebt"] = int(time.time())
+            SB.schreiben(_data_dir(), self._start_zettel)
+        except OSError as e:
+            if self._log_throttle.ok("startbericht"):
+                log.warning("Start-Bericht: Merkzettel nicht beschreibbar: %s", e)
+
+    def _start_lage(self):
+        """Haupt-Thread: was die Prüfung aus der laufenden App wissen muss."""
+        return {"router": "" if self.router_kind() == "none" else
+                "Router" if self.router_kind() == "generic" else "FRITZ!Box",
+                "router_da": bool(self.client), "internet": self._inet_online,
+                "kameras": [{"name": e["cfg"].get("name", "?"), "host": e["cfg"].get("host", ""),
+                             "port": e["cfg"].get("port") or 80} for e in self.camobjs.values()],
+                "drucker": [{"name": p.name, "da": bool(p.connected)} for p in self.printers.values()],
+                "db": getattr(self.store, "path", ""), "web": bool(self.web and self.web.running)}
+
+    def _start_pruefen(self, test=False):
+        """Prüfen im Hintergrund. test=True: Knopf „Jetzt testen“ am Handy."""
+        if self.stop.is_set():
+            return
+        lage = self._start_lage()
+
+        def work():
+            import startbericht as SB
+            try:
+                res = SB.pruefen(self, lage)
+            except Exception:  # noqa: BLE001
+                log.exception("Start-Bericht")
+                res = [("problem", "Start-Bericht", "Prüfung fehlgeschlagen – Näheres im Fehlerprotokoll")]
+            self.results.put(("startbericht", (res, test)))
+        threading.Thread(target=work, daemon=True, name="Start-Bericht").start()
+
+    def _on_startbericht(self, payload):
+        import startbericht as SB
+        res, test = payload
+        z = self._start_zettel if self._start_zettel is not None else {}
+        offen = {} if test else z.get("offen") or {}
+        titel, text, problem = SB.bericht(offen, res)
+        if test:
+            self.push("health", titel.replace("ist wieder da", "geprüft"), text + "\n(Test-Bericht)", True)
+            return
+        if problem and time.time() - self._start_t < SB.SPAETESTENS_S:
+            self.after(SB.WIEDER_S * 1000, self._start_pruefen)  # vielleicht ist nur etwas noch nicht wach
+            return
+        self._start_laeuft = False
+        z.pop("offen", None)
+        z["bericht"] = {"ts": int(time.time()), "titel": titel, "text": text}
+        self._start_speichern()
+        self.log("App", "Start-Bericht", titel + " – " + text.replace("\n", " "))
+        # Was hier schon gemeldet ist, meldet der Dienste-Wächter nicht gleich noch einmal
+        zustand = getattr(self, "_waechter_zustand", None)
+        if zustand is None:
+            zustand = self._waechter_zustand = {}
+        for r in self._start_dienste or []:
+            if not r["ok"]:
+                zustand[r["id"]] = {"fails": 2, "down": True, "since": time.time()}
+        modus = self.cfg.get("waechter", {}).get("startbericht", "immer")
+        if modus == "aus" or (modus == "probleme" and not problem):
+            return
+        self._start_senden(titel, text, problem)
+
+    def _start_senden(self, titel, text, problem):
+        """Gute Nachrichten wecken niemanden: In der Ruhezeit warten sie bis zum Morgen."""
+        import push
+        if self.stop.is_set():
+            return
+        if not problem and push.in_quiet_hours(self.push_cfg()):
+            self.after(5 * 60 * 1000, lambda: self._start_senden(titel, text, problem))
+            return
+        self.push("health", titel, text, problem)
+
+    def _start_speichern(self):
+        import startbericht as SB
+        try:
+            SB.schreiben(_data_dir(), self._start_zettel)
+        except OSError as e:
+            log.warning("Start-Bericht speichern: %s", e)
 
     def web_health(self):
         import health
@@ -7785,6 +7890,8 @@ h1{{font-size:34px;margin:0 0 6px}}p{{font-size:18px;margin:4px 0;color:#444}}
         self._box_tiles()
 
     def _on_overview(self, d):
+        if "online" in d:
+            self._inet_online = bool(d["online"])
         try:
             for t in self.netlog.feed(d):
                 self.log("Netzwerk", "Internet", t)
